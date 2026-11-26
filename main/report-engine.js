@@ -3062,6 +3062,54 @@ function extractMemberCredit(mem) {
   return 0;
 }
 
+function extractLiveCredit(payload) {
+  if (!payload || typeof payload !== 'object') return 0;
+
+  // 1. Check top-level fields first (BackOffice returns top-level `credit` alongside `data` wrapper)
+  const directCredit = parseNumericCredit(payload.credit);
+  if (directCredit !== null) {
+    const rounded = Math.round(directCredit * 100) / 100;
+    return rounded > 0 ? rounded : 0;
+  }
+
+  const topFields = [
+    'balance',
+    'wallet_balance',
+    'credit_balance',
+    'game_credit',
+    'game_balance',
+    'remain_credit',
+    'remaining_credit',
+    'creditLimit'
+  ];
+  for (const field of topFields) {
+    const parsed = parseNumericCredit(payload[field]);
+    if (parsed !== null) {
+      const rounded = Math.round(parsed * 100) / 100;
+      return rounded > 0 ? rounded : 0;
+    }
+  }
+
+  // 2. Fallback to nested `payload.data`
+  if (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)) {
+    const nested = extractMemberCredit(payload.data);
+    if (nested > 0) return nested;
+  }
+
+  // 3. Deep fallback for game-provider nested wrapper (data.data.member.creditLimit)
+  const deepLimit = parseNumericCredit(
+    payload?.data?.data?.member?.creditLimit ??
+    payload?.data?.member?.creditLimit ??
+    payload?.member?.creditLimit
+  );
+  if (deepLimit !== null) {
+    const rounded = Math.round(deepLimit * 100) / 100;
+    return rounded > 0 ? rounded : 0;
+  }
+
+  return 0;
+}
+
 function parseTimestampMs(dtStr) {
   if (!dtStr || dtStr === '-' || dtStr === 'null') return 0;
   const ts = new Date(dtStr).getTime();
@@ -3087,7 +3135,7 @@ function sortAndFilterMemberBalanceRows(rows, options = {}) {
 async function fetchMemberBalances(config = {}) {
   isMemberBalanceCancelled = false;
 
-  const scanScope = ['all', 'has_deposit', 'recent_30d', 'recent_7d'].includes(config.scanScope)
+  const scanScope = ['all', 'has_deposit', 'recent_30d', 'recent_7d', 'recent_24h'].includes(config.scanScope)
     ? config.scanScope
     : 'all';
   const requestId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -3246,15 +3294,18 @@ async function fetchMemberBalances(config = {}) {
       candidates = candidates.filter((m) => m.lastOnlineTs >= nowMs - 30 * 86400000);
     } else if (scanScope === 'recent_7d') {
       candidates = candidates.filter((m) => m.lastOnlineTs >= nowMs - 7 * 86400000);
+    } else if (scanScope === 'recent_24h') {
+      candidates = candidates.filter((m) => m.lastOnlineTs >= nowMs - 24 * 3600000);
     }
 
     // Priority sort: check recently online / highest lifetime deposit members first
     candidates.sort((a, b) => b.lastOnlineTs - a.lastOnlineTs || b.totalDeposit - a.totalDeposit);
 
     // Phase 2 (15% -> 100%): Query live credit per member (/members/:creditKey/credit)
+    const sleepMs = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     const positiveRows = [];
+    const retryQueue = [];
     let checkedCount = 0;
-    let failedCount = 0;
     let runningTotal = 0;
     let authError = null;
     let lastEmitAt = 0;
@@ -3272,8 +3323,27 @@ async function fetchMemberBalances(config = {}) {
     });
 
     if (candidates.length > 0 && !isMemberBalanceCancelled) {
-      const creditConcurrency = Math.min(20, Math.max(5, Number(config.concurrency) || 15));
+      const creditConcurrency = Math.min(6, Math.max(2, Number(config.concurrency) || 4));
+      let adaptiveDelayMs = 80;
       let idxCursor = 0;
+
+      const recordPositiveCredit = (candidate, creditRes) => {
+        const liveCredit = extractLiveCredit(creditRes);
+        if (liveCredit > 0) {
+          const cashback = parseNumericCredit(creditRes?.cashback ?? creditRes?.data?.cashback) || 0;
+          positiveRows.push({
+            username: candidate.username,
+            name: candidate.name,
+            phone: candidate.phone,
+            credit: liveCredit,
+            cashback,
+            lastOnline: candidate.lastOnline,
+            lastOnlineTs: candidate.lastOnlineTs,
+            registeredAt: candidate.registeredAt
+          });
+          runningTotal = Math.round((runningTotal + liveCredit) * 100) / 100;
+        }
+      };
 
       const creditWorker = async () => {
         while (idxCursor < candidates.length) {
@@ -3283,32 +3353,17 @@ async function fetchMemberBalances(config = {}) {
             const creditRes = await apiEngine.apiFetchJson(
               `/members/${encodeURIComponent(candidate.creditKey)}/credit`,
               {},
-              { retries: 1, timeoutMs: 12000 }
+              { retries: 2, timeoutMs: 12000 }
             );
-            const dataObj = (creditRes && typeof creditRes === 'object' && creditRes.data && typeof creditRes.data === 'object' && !Array.isArray(creditRes.data))
-              ? creditRes.data
-              : creditRes;
-            const liveCredit = extractMemberCredit(dataObj);
-            if (liveCredit > 0) {
-              const cashback = parseNumericCredit(dataObj?.cashback) || 0;
-              positiveRows.push({
-                username: candidate.username,
-                name: candidate.name,
-                phone: candidate.phone,
-                credit: liveCredit,
-                cashback,
-                lastOnline: candidate.lastOnline,
-                lastOnlineTs: candidate.lastOnlineTs,
-                registeredAt: candidate.registeredAt
-              });
-              runningTotal = Math.round((runningTotal + liveCredit) * 100) / 100;
-            }
+            recordPositiveCredit(candidate, creditRes);
+            adaptiveDelayMs = Math.max(80, adaptiveDelayMs - 15);
           } catch (err) {
             if (err?.auth) {
               authError = err;
               break;
             }
-            failedCount++;
+            retryQueue.push(candidate);
+            adaptiveDelayMs = Math.min(600, adaptiveDelayMs + 120);
           }
 
           checkedCount++;
@@ -3335,12 +3390,71 @@ async function fetchMemberBalances(config = {}) {
               message: progressMsg
             });
           }
+
+          if (adaptiveDelayMs > 0 && idxCursor < candidates.length && !isMemberBalanceCancelled && !authError) {
+            await sleepMs(adaptiveDelayMs);
+          }
         }
       };
 
       await Promise.all(Array.from({ length: Math.min(creditConcurrency, candidates.length) }, () => creditWorker()));
       if (authError) throw authError;
+
+      // Automatic recovery pass for transient errors (concurrency=2, 250ms delay)
+      let failedCount = retryQueue.length;
+      if (!isMemberBalanceCancelled && !authError && retryQueue.length > 0) {
+        const retryTotal = retryQueue.length;
+        let retryCursor = 0;
+        let retryDone = 0;
+        let recoveredCount = 0;
+
+        const retryWorker = async () => {
+          while (retryCursor < retryTotal) {
+            if (isMemberBalanceCancelled || authError) break;
+            const candidate = retryQueue[retryCursor++];
+            try {
+              const creditRes = await apiEngine.apiFetchJson(
+                `/members/${encodeURIComponent(candidate.creditKey)}/credit`,
+                {},
+                { retries: 2, timeoutMs: 14000 }
+              );
+              recordPositiveCredit(candidate, creditRes);
+              recoveredCount++;
+              failedCount--;
+            } catch (err) {
+              if (err?.auth) {
+                authError = err;
+                break;
+              }
+            }
+
+            retryDone++;
+            if (retryDone % 5 === 0 || retryDone === retryTotal) {
+              const retryMsg = `กำลังลองเช็คซ้ำยูสที่เชื่อมต่อไม่สำเร็จ ${retryDone.toLocaleString('th-TH')}/${retryTotal.toLocaleString('th-TH')} ยูส (กู้คืนสำเร็จ ${recoveredCount.toLocaleString('th-TH')} · พบมียอดค้างรวม ${positiveRows.length.toLocaleString('th-TH')} ยูส)`;
+              sendMemberBalanceProgress({
+                current: checkedCount,
+                total: candidates.length,
+                rowCount: positiveRows.length,
+                percent: 99,
+                message: retryMsg
+              });
+            }
+
+            if (retryCursor < retryTotal && !isMemberBalanceCancelled && !authError) {
+              await sleepMs(250);
+            }
+          }
+        };
+
+        await Promise.all(Array.from({ length: Math.min(2, retryTotal) }, () => retryWorker()));
+        if (authError) throw authError;
+      }
+
+      var finalFailedCount = failedCount;
+    } else {
+      var finalFailedCount = 0;
     }
+    const failedCount = finalFailedCount;
 
     positiveRows.sort((a, b) => b.credit - a.credit || b.lastOnlineTs - a.lastOnlineTs);
     positiveRows.forEach((r, idx) => {
@@ -3530,6 +3644,7 @@ async function exportMemberBalancesWorkbook(savePath = null, options = {}) {
   const minFilter = Number(options.minBalance) || 0;
   const scopeLabels = {
     all: 'สแกนทุกยูสทั้งหมด (100%)',
+    recent_24h: 'ออนไลน์ใน 24 ชม. ล่าสุด',
     has_deposit: 'เฉพาะยูสที่เคยฝากเงิน',
     recent_30d: 'ออนไลน์ใน 30 วันล่าสุด',
     recent_7d: 'ออนไลน์ใน 7 วันล่าสุด'
@@ -4566,6 +4681,7 @@ module.exports = {
   cancelMemberBalances,
   exportMemberBalancesWorkbook,
   extractMemberCredit,
+  extractLiveCredit,
   getTwoRecentMonths,
   getMonthDateRanges
 };
