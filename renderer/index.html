@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NK BackOffice Helper v3.8.38</title>
+  <title>NK BackOffice Helper v3.8.39</title>
   <link rel="stylesheet" href="styles/main.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="titlebar-brand">
       <span class="brand-badge">NK</span>
       <span class="titlebar-title">BackOffice Helper Desktop</span>
-      <span class="version-tag" id="appVersionTag">v3.8.38</span>
+      <span class="version-tag" id="appVersionTag">v3.8.39</span>
     </div>
     <div class="titlebar-actions">
       <div id="remoteControlPill" class="session-status" style="display:inline-flex; align-items:center; gap:6px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.3); color:#10b981; padding:3px 10px; border-radius:20px; font-size:11.5px; font-weight:600;" title="สถานะเชื่อมต่อศูนย์ควบคุมออนไลน์ Railway">
@@ -1586,6 +1586,141 @@
               </div>
             </div>
           </div>
+
+          <!-- 5. ดึงยูสเซอร์ที่มียอดเงินคงเหลือในยูส (เฉพาะยูสที่มียอด > 0) -->
+          <div class="form-card" id="cardMemberBalances" style="margin-top:20px; border-left: 4px solid #38bdf8;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:14px; flex-wrap:wrap; gap:8px;">
+              <div>
+                <h3 style="font-size:15px; margin:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span>💰 5. ดึงยูสเซอร์ที่มียอดเงินคงเหลือในยูส (เฉพาะยูสที่มียอด &gt; 0)</span>
+                  <span style="font-size:11px; background:rgba(56,189,248,0.15); color:#38bdf8; border:1px solid rgba(56,189,248,0.35); padding:2px 8px; border-radius:12px; font-weight:600;">ยอดรวมค้างทั้งหมด · แยกรายยูส · ออนไลน์ล่าสุด</span>
+                </h3>
+                <p style="font-size:12px; color:var(--text-dim); margin:4px 0 0 0;">สแกนยูสเซอร์ทั้งหมดและคัดกรองเฉพาะยูสที่มียอดเงินคงเหลือในระบบ เพื่อสรุปยอดรวมที่ค้างทั้งหมด แยกรายยูสอย่างชัดเจน พร้อมเวลาออนไลน์ล่าสุด</p>
+              </div>
+            </div>
+
+            <!-- Action Bar -->
+            <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+              <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <button id="btnFetchMemberBalances" class="btn btn-accent" style="height:42px; padding:0 24px; font-weight:700; font-size:13.5px; display:inline-flex; align-items:center; gap:8px; background:linear-gradient(135deg, #0284c7, #0ea5e9); border:none; color:#ffffff;">
+                  <span>🔍 ดึงข้อมูลยูสที่มียอดเงินคงเหลือ</span>
+                </button>
+                <button type="button" id="btnClearMemberBalances" class="btn btn-secondary" style="height:42px; padding:0 18px;" title="ล้างผลรายงานยอดเงินคงเหลือ">
+                  <span>ล้าง</span>
+                </button>
+              </div>
+              <div style="font-size:11.5px; color:var(--text-dim);">
+                * ระบบจะกรองตัดยูสที่ยอดเงินเป็น 0 ออกอัตโนมัติ แสดงเฉพาะยูสที่มียอดค้าง &gt; 0
+              </div>
+            </div>
+
+            <div id="statusMemberBalances" style="margin-top:10px; font-size:12px; color:var(--text-muted);"></div>
+
+            <!-- Live Progress Bar & Cancel Control -->
+            <div id="memberBalanceProgressBarContainer" style="display:none; margin-top:12px; background:rgba(0,0,0,0.25); border:1px solid var(--border-subtle); border-radius:8px; padding:12px 14px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; font-size:12px;">
+                <span id="memberBalanceProgressText" style="color:var(--text-primary); font-weight:600;">⏳ กำลังเริ่มสแกนข้อมูลสมาชิก...</span>
+                <span id="memberBalanceProgressPercent" style="color:#38bdf8; font-weight:700; font-family:monospace;">0%</span>
+              </div>
+              <div style="width:100%; height:8px; background:rgba(255,255,255,0.08); border-radius:4px; overflow:hidden;">
+                <div id="memberBalanceProgressBarFill" style="width:0%; height:100%; background:linear-gradient(90deg, #0284c7, #38bdf8); transition:width 0.25s ease; border-radius:4px;"></div>
+              </div>
+              <div style="margin-top:10px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+                <small style="color:var(--text-dim); font-size:11px;">* สามารถกดหยุดเพื่อสรุปยอดจากข้อมูลที่ดึงได้แล้วทันที</small>
+                <button type="button" id="btnCancelMemberBalances" class="btn btn-secondary btn-sm" style="height:28px; padding:0 12px; font-size:11.5px; color:#ef4444; border-color:rgba(239,68,68,0.4); font-weight:600;">
+                  ⏹️ หยุดดึงข้อมูล (แสดงเท่าที่ได้)
+                </button>
+              </div>
+            </div>
+
+            <!-- Container Member Balance Results (Hidden until fetched) -->
+            <div id="containerMemberBalanceResults" style="display:none; margin-top:16px; padding-top:16px; border-top:1px solid var(--border-subtle);">
+              <!-- 4 Stat Cards -->
+              <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:12px; margin-bottom:16px;">
+                <div class="wallet-stat-card highlight" style="border-left:4px solid #38bdf8;">
+                  <div class="wallet-stat-title" style="color:#38bdf8;">💰 ยอดรวมทั้งหมดที่ค้างในยูส</div>
+                  <div class="wallet-stat-val" style="color:#38bdf8;" id="statBalanceTotalAmount">฿0.00</div>
+                  <div class="wallet-stat-hint" id="statBalanceTotalSub">ตามเงื่อนไขที่แสดง</div>
+                </div>
+                <div class="wallet-stat-card" style="border-left:4px solid #10b981; background:linear-gradient(135deg, rgba(16,185,129,0.1), rgba(15,23,42,0.6));">
+                  <div class="wallet-stat-title" style="color:#10b981;">👤 ยูสที่มียอดคงเหลือ</div>
+                  <div class="wallet-stat-val" style="color:#10b981;" id="statBalanceUserCount">0 คน</div>
+                  <div class="wallet-stat-hint" id="statBalanceScannedHint">สแกนทั้งหมด 0 คน</div>
+                </div>
+                <div class="wallet-stat-card" style="border-left:4px solid #f59e0b; background:linear-gradient(135deg, rgba(245,158,11,0.1), rgba(15,23,42,0.6));">
+                  <div class="wallet-stat-title" style="color:#f59e0b;">🏆 ยอดค้างสูงสุด</div>
+                  <div class="wallet-stat-val text-warning" id="statBalanceMaxAmount">฿0.00</div>
+                  <div class="wallet-stat-hint" id="statBalanceMaxUser">-</div>
+                </div>
+                <div class="wallet-stat-card" style="border-left:4px solid #a855f7; background:linear-gradient(135deg, rgba(168,85,247,0.1), rgba(15,23,42,0.6));">
+                  <div class="wallet-stat-title" style="color:#c084fc;">📊 ยอดค้างเฉลี่ย / ยูส</div>
+                  <div class="wallet-stat-val" style="color:#c084fc;" id="statBalanceAvgAmount">฿0.00</div>
+                  <div class="wallet-stat-hint" id="statBalanceFetchedTime">-</div>
+                </div>
+              </div>
+
+              <!-- Filter, Search, Sort & Export Toolbar -->
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; flex-wrap:wrap; gap:10px;">
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <input type="text" id="searchMemberBalanceTable" class="input-field" placeholder="🔎 ค้นหายูสเซอร์ / ชื่อ / เบอร์..." style="width:200px; height:34px; font-size:12px; padding:4px 10px;">
+                  <input type="number" id="inputMemberBalanceMin" class="input-field" min="0" step="1" placeholder="ยอดขั้นต่ำ (บาท)" style="width:140px; height:34px; font-size:12px; padding:4px 10px;">
+                  <div style="display:inline-flex; gap:4px; align-items:center;" id="memberBalanceMinPills">
+                    <button type="button" class="btn btn-secondary btn-balance-min-pill active" data-min="0">ทั้งหมด (&gt; 0)</button>
+                    <button type="button" class="btn btn-secondary btn-balance-min-pill" data-min="1">≥ ฿1</button>
+                    <button type="button" class="btn btn-secondary btn-balance-min-pill" data-min="100">≥ ฿100</button>
+                    <button type="button" class="btn btn-secondary btn-balance-min-pill" data-min="1000">≥ ฿1,000</button>
+                  </div>
+                  <select id="selMemberBalanceSort" class="daily-select" style="height:34px; font-size:12px; font-weight:600;">
+                    <option value="credit_desc" selected>ยอดคงเหลือ: มาก → น้อย</option>
+                    <option value="credit_asc">ยอดคงเหลือ: น้อย → มาก</option>
+                    <option value="online_desc">ออนไลน์ล่าสุด: ล่าสุดก่อน</option>
+                    <option value="online_asc">ออนไลน์ล่าสุด: เก่าสุดก่อน</option>
+                  </select>
+                </div>
+
+                <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+                  <span id="statusExportMemberBalances" style="font-size:12px; color:var(--text-muted);"></span>
+                  <button type="button" id="btnCopyMemberBalanceSummary" class="btn btn-secondary" style="height:36px; padding:0 14px; font-size:12px; font-weight:600;">
+                    📋 คัดลอกสรุปยอด
+                  </button>
+                  <button type="button" id="btnExportMemberBalanceExcel" class="btn btn-accent" style="height:36px; padding:0 16px; font-size:12px; display:inline-flex; align-items:center; gap:6px; background:#0284c7; border-color:#0369a1; color:#fff;">
+                    📊 ส่งออก Excel (.xlsx)
+                  </button>
+                </div>
+              </div>
+
+              <!-- Member Balance Table Preview -->
+              <div class="table-responsive" style="max-height:460px; overflow-y:auto; border:1px solid var(--border-subtle); border-radius:8px; background:rgba(0,0,0,0.15);">
+                <table class="data-table" style="width:100%; border-collapse:collapse; font-size:12.5px;">
+                  <thead style="position:sticky; top:0; z-index:2; background:#1e293b; color:#fff;">
+                    <tr>
+                      <th style="padding:10px 8px; text-align:center; width:50px;">#</th>
+                      <th style="padding:10px 10px; text-align:center; width:140px;">ยูสเซอร์</th>
+                      <th style="padding:10px 12px; text-align:left;">ชื่อ-นามสกุล</th>
+                      <th style="padding:10px 10px; text-align:center; width:120px;">เบอร์โทร</th>
+                      <th style="padding:10px 12px; text-align:right; width:165px;">ยอดเงินคงเหลือ (บาท)</th>
+                      <th style="padding:10px 10px; text-align:center; width:165px;">ออนไลน์ล่าสุด</th>
+                      <th style="padding:10px 10px; text-align:center; width:115px;">วันที่สมัคร</th>
+                    </tr>
+                  </thead>
+                  <tbody id="memberBalanceTableBody">
+                    <tr>
+                      <td colspan="7" style="text-align:center; padding:30px; color:var(--text-dim);">กดปุ่ม "ดึงข้อมูลยูสที่มียอดเงินคงเหลือ" เพื่อดูข้อมูล</td>
+                    </tr>
+                  </tbody>
+                  <tfoot id="memberBalanceTableFooter" style="position:sticky; bottom:0; z-index:2; background:#0f172a; color:#f8fafc; font-weight:700; border-top:2px solid #38bdf8;">
+                  </tfoot>
+                </table>
+              </div>
+              <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; font-size:11.5px; color:var(--text-dim); flex-wrap:wrap; gap:8px;">
+                <span id="memberBalanceTableInfo">แสดง 0 รายการ</span>
+                <div style="display:flex; align-items:center; gap:10px;">
+                  <button type="button" id="btnMemberBalanceShowAll" class="btn btn-secondary btn-sm" style="display:none; height:26px; padding:0 10px; font-size:11px;">แสดงทั้งหมดในตาราง</button>
+                  <span>* เฉพาะยูสเซอร์ที่มียอดเงินคงเหลือในระบบ &gt; 0</span>
+                </div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- 7. API ANALYZER -->
@@ -1809,7 +1944,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
               <div>
                 <h3 style="font-size:15px; margin-bottom:4px;">🚀 เวอร์ชันโปรแกรม (NK Helper Desktop)</h3>
-                <span style="font-size:12.5px; color:var(--accent); font-weight:700;">เวอร์ชันปัจจุบัน: v3.8.38</span>
+                <span style="font-size:12.5px; color:var(--accent); font-weight:700;">เวอร์ชันปัจจุบัน: v3.8.39</span>
                 <p style="font-size:11px; color:var(--text-muted); margin-top:2px;">รองรับเมนูเว็บ Agent (ag.ismgaming6.com), แก้ไขช่องกรอก วันที่/เวลา แบบฟอร์ม, บันทึกฟอร์มปลอดภัย Offline First</p>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">

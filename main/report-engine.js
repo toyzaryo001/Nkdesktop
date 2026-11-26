@@ -2994,6 +2994,520 @@ async function runRewardReport(config = {}, savePath = null) {
   return exportRewardWorkbook(savePath, config);
 }
 
+// ====================================================
+// 5. ดึงยูสเซอร์ที่มียอดเงินคงเหลือในยูส (Member Remaining Balance Engine)
+// เป้าหมาย: หายอดรวมทั้งหมดที่ค้างในยูส + แยกรายยูส + ออนไลน์ล่าสุด (เฉพาะ credit > 0)
+// ====================================================
+let isMemberBalanceCancelled = false;
+let cachedMemberBalanceData = {
+  rows: [],
+  summary: null,
+  fetchedAt: null
+};
+
+function cancelMemberBalances() {
+  isMemberBalanceCancelled = true;
+}
+
+function sendMemberBalanceProgress(data) {
+  try {
+    const windows = BrowserWindow.getAllWindows();
+    windows.forEach((win) => {
+      if (!win.isDestroyed()) {
+        win.webContents.send('member-balance-progress', data);
+      }
+    });
+  } catch (e) {}
+}
+
+function parseNumericCredit(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const cleaned = String(raw).replace(/,/g, '').trim();
+  if (!cleaned) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) ? num : null;
+}
+
+function extractMemberCredit(mem) {
+  if (!mem || typeof mem !== 'object') return 0;
+  const priorityFields = [
+    'credit',
+    'balance',
+    'wallet_balance',
+    'credit_balance',
+    'game_credit',
+    'game_balance',
+    'remain_credit',
+    'remaining_credit'
+  ];
+
+  for (const field of priorityFields) {
+    const parsed = parseNumericCredit(mem[field]);
+    if (parsed !== null) {
+      const rounded = Math.round(parsed * 100) / 100;
+      return rounded > 0 ? rounded : 0;
+    }
+  }
+
+  const walletCandidates = [mem.wallet?.credit, mem.wallet?.balance];
+  for (const wv of walletCandidates) {
+    const parsed = parseNumericCredit(wv);
+    if (parsed !== null) {
+      const rounded = Math.round(parsed * 100) / 100;
+      return rounded > 0 ? rounded : 0;
+    }
+  }
+
+  return 0;
+}
+
+function parseTimestampMs(dtStr) {
+  if (!dtStr || dtStr === '-' || dtStr === 'null') return 0;
+  const ts = new Date(dtStr).getTime();
+  return Number.isFinite(ts) ? ts : 0;
+}
+
+function sortAndFilterMemberBalanceRows(rows, options = {}) {
+  const minBalance = Number(options.minBalance) || 0;
+  const sortBy = options.sortBy || 'credit_desc';
+
+  const list = rows.filter((r) => (minBalance > 0 ? r.credit >= minBalance : r.credit > 0));
+
+  list.sort((a, b) => {
+    if (sortBy === 'credit_asc') return a.credit - b.credit || b.lastOnlineTs - a.lastOnlineTs;
+    if (sortBy === 'online_desc') return b.lastOnlineTs - a.lastOnlineTs || b.credit - a.credit;
+    if (sortBy === 'online_asc') return a.lastOnlineTs - b.lastOnlineTs || b.credit - a.credit;
+    return b.credit - a.credit || b.lastOnlineTs - a.lastOnlineTs;
+  });
+
+  return list.map((r, idx) => ({ ...r, rank: idx + 1 }));
+}
+
+async function fetchMemberBalances(config = {}) {
+  isMemberBalanceCancelled = false;
+
+  const requestId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const startedAt = Date.now();
+  const startMsg = 'กำลังเชื่อมต่อ API เพื่อดึงข้อมูลสมาชิกทั้งหมด...';
+
+  store.set('memberBalanceState', {
+    status: 'starting',
+    requestId,
+    message: startMsg,
+    currentPage: 0,
+    totalPages: 0,
+    scannedCount: 0,
+    startedAt
+  });
+
+  sendMemberBalanceProgress({
+    current: 0,
+    total: 0,
+    rowCount: 0,
+    percent: 0,
+    message: startMsg
+  });
+
+  try {
+    const context = await apiEngine.getApiBusinessContext();
+    const pageSize = 200;
+
+    // 1. Fetch Page 1 of /members
+    const firstPayload = await apiEngine.apiFetchJson('/members', {
+      page: 1,
+      limit: pageSize,
+      website_id: context.websiteId,
+      website_agent_id: context.agentId || undefined
+    });
+
+    const firstRaw = apiEngine.apiDataArray(firstPayload);
+    const paging = apiEngine.apiPagination(firstPayload, 1, pageSize, firstRaw.length);
+    const totalPages = paging.totalPages || (firstRaw.length < pageSize ? 1 : 0);
+
+    const allMembersRaw = [...firstRaw];
+    let completed = 1;
+
+    const initialPercent = totalPages > 0 ? Math.round((1 / totalPages) * 100) : 100;
+    const initialMsg = `กำลังสแกนยอดคงเหลือยูสเซอร์ · หน้า 1/${totalPages || '?'} (${allMembersRaw.length.toLocaleString('th-TH')} รายการ · ${initialPercent}%)`;
+
+    store.set('memberBalanceState', {
+      status: 'running',
+      requestId,
+      message: initialMsg,
+      currentPage: 1,
+      totalPages: totalPages || 1,
+      scannedCount: allMembersRaw.length,
+      percent: initialPercent,
+      startedAt
+    });
+
+    sendMemberBalanceProgress({
+      current: 1,
+      total: totalPages || 1,
+      rowCount: allMembersRaw.length,
+      percent: initialPercent,
+      message: initialMsg
+    });
+
+    // 2. Fetch remaining pages concurrently
+    if (totalPages > 1) {
+      const pages = Array.from({ length: totalPages - 1 }, (_, i) => i + 2);
+      const concurrency = 10;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (cursor < pages.length) {
+          if (isMemberBalanceCancelled) break;
+          const page = pages[cursor++];
+          try {
+            const pagePayload = await apiEngine.apiFetchJson('/members', {
+              page,
+              limit: pageSize,
+              website_id: context.websiteId,
+              website_agent_id: context.agentId || undefined
+            });
+            const raw = apiEngine.apiDataArray(pagePayload);
+            allMembersRaw.push(...raw);
+          } catch (fetchErr) {
+            console.warn(`[MemberBalance] Warning fetching members page ${page}:`, fetchErr?.message || fetchErr);
+          }
+
+          completed++;
+          const percent = totalPages > 0 ? Math.round((completed / totalPages) * 100) : 0;
+          const progressMsg = `กำลังสแกนยอดคงเหลือยูสเซอร์ · หน้า ${completed}/${totalPages} (${allMembersRaw.length.toLocaleString('th-TH')} รายการ · ${percent}%)`;
+
+          store.set('memberBalanceState', {
+            status: 'running',
+            requestId,
+            message: progressMsg,
+            currentPage: completed,
+            totalPages,
+            scannedCount: allMembersRaw.length,
+            percent,
+            startedAt
+          });
+
+          sendMemberBalanceProgress({
+            current: completed,
+            total: totalPages,
+            rowCount: allMembersRaw.length,
+            percent,
+            message: progressMsg
+          });
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(concurrency, pages.length) }, () => worker()));
+    }
+
+    // 3. Deduplicate & extract balance + last online
+    const memberMap = new Map();
+    for (const mem of allMembersRaw) {
+      const username = String(mem.game_username || mem.username || '').trim();
+      if (!username || username === '-') continue;
+
+      const credit = extractMemberCredit(mem);
+      const onlineRaw = mem.last_login || mem.last_online || mem.online_at || mem.last_active_at || mem.updated_at || '';
+      const lastOnlineTs = parseTimestampMs(onlineRaw);
+      const regDateRaw = mem.created_at || mem.registered_at || mem.register_at || '';
+
+      const entry = {
+        username,
+        name: mem.fullname || mem.name || [mem.first_name, mem.last_name].filter(Boolean).join(' ') || '-',
+        phone: apiEngine.apiDisplayPhone(mem.phone || mem.line || '') || '-',
+        credit,
+        lastOnline: formatDateTimeDisplay(onlineRaw),
+        lastOnlineTs,
+        registeredAt: formatDateDisplay(regDateRaw)
+      };
+
+      const prev = memberMap.get(username);
+      if (!prev || entry.credit > prev.credit || (entry.credit === prev.credit && entry.lastOnlineTs >= prev.lastOnlineTs)) {
+        memberMap.set(username, entry);
+      }
+    }
+
+    const totalScanned = memberMap.size;
+    const positiveRows = [];
+    for (const entry of memberMap.values()) {
+      if (entry.credit > 0) {
+        positiveRows.push(entry);
+      }
+    }
+
+    positiveRows.sort((a, b) => b.credit - a.credit || b.lastOnlineTs - a.lastOnlineTs);
+    positiveRows.forEach((r, idx) => {
+      r.rank = idx + 1;
+    });
+
+    const totalRemainingBalance = Math.round(positiveRows.reduce((sum, r) => sum + r.credit, 0) * 100) / 100;
+    const avgBalance = positiveRows.length ? Math.round((totalRemainingBalance / positiveRows.length) * 100) / 100 : 0;
+    const maxBalance = positiveRows.length ? positiveRows[0].credit : 0;
+    const maxBalanceUser = positiveRows.length ? positiveRows[0].username : '-';
+    const fetchedAt = Date.now();
+    const fetchedAtText = formatDateTimeDisplay(new Date(fetchedAt).toISOString());
+
+    const summary = {
+      totalScanned,
+      usersWithBalanceCount: positiveRows.length,
+      totalRemainingBalance,
+      avgBalance,
+      maxBalance,
+      maxBalanceUser,
+      fetchedAt,
+      fetchedAtText
+    };
+
+    cachedMemberBalanceData = {
+      rows: positiveRows,
+      summary,
+      fetchedAt
+    };
+
+    const finalState = {
+      status: 'preview',
+      requestId,
+      message: isMemberBalanceCancelled
+        ? `⏹️ หยุดดึงข้อมูลตามคำสั่ง สแกน ${totalScanned.toLocaleString('th-TH')} ยูส พบมียอดเงิน ${positiveRows.length.toLocaleString('th-TH')} ยูส`
+        : `สแกน ${totalScanned.toLocaleString('th-TH')} ยูส · พบยูสมียอดเงินคงเหลือ ${positiveRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${totalRemainingBalance.toLocaleString('th-TH', { minimumFractionDigits: 2 })})`,
+      rowCount: positiveRows.length,
+      summary,
+      isCancelled: isMemberBalanceCancelled,
+      finishedAt: fetchedAt
+    };
+    store.set('memberBalanceState', finalState);
+
+    return {
+      ok: true,
+      rows: positiveRows,
+      summary,
+      rowCount: positiveRows.length,
+      isCancelled: isMemberBalanceCancelled
+    };
+  } catch (error) {
+    store.set('memberBalanceState', {
+      status: 'error',
+      requestId,
+      message: error?.message || String(error),
+      finishedAt: Date.now()
+    });
+    throw error;
+  }
+}
+
+async function exportMemberBalancesWorkbook(savePath = null, options = {}) {
+  if (cachedMemberBalanceData.fetchedAt == null) {
+    await fetchMemberBalances(options);
+  }
+
+  const allPositiveRows = cachedMemberBalanceData.rows || [];
+  const baseSummary = cachedMemberBalanceData.summary || {
+    totalScanned: 0,
+    usersWithBalanceCount: 0,
+    totalRemainingBalance: 0,
+    avgBalance: 0,
+    maxBalance: 0,
+    maxBalanceUser: '-',
+    fetchedAtText: formatDateTimeDisplay(new Date().toISOString())
+  };
+
+  const targetList = sortAndFilterMemberBalanceRows(allPositiveRows, options);
+  const totalBalance = Math.round(targetList.reduce((sum, r) => sum + r.credit, 0) * 100) / 100;
+  const avgBalance = targetList.length ? Math.round((totalBalance / targetList.length) * 100) / 100 : 0;
+  let maxRow = null;
+  for (const r of targetList) {
+    if (!maxRow || r.credit > maxRow.credit) maxRow = r;
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'NK Helper Desktop';
+  workbook.created = new Date();
+
+  // Sheet 1: รายชื่อยูสมียอดคงเหลือ
+  const sheetList = workbook.addWorksheet('รายชื่อยูสมียอดคงเหลือ', { views: [{ showGridLines: true }] });
+  sheetList.columns = [
+    { header: 'ลำดับ', key: 'rank', width: 9 },
+    { header: 'ยูสเซอร์', key: 'username', width: 20 },
+    { header: 'ชื่อ-นามสกุล', key: 'name', width: 26 },
+    { header: 'เบอร์โทร', key: 'phone', width: 17 },
+    { header: 'ยอดเงินคงเหลือ (บาท)', key: 'credit', width: 22 },
+    { header: 'ออนไลน์ล่าสุด', key: 'lastOnline', width: 22 },
+    { header: 'วันที่สมัคร', key: 'registeredAt', width: 16 }
+  ];
+
+  const headerRow = sheetList.getRow(1);
+  headerRow.height = 30;
+  headerRow.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F172A' } };
+    cell.font = { name: 'Segoe UI', bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  targetList.forEach((m, idx) => {
+    const row = sheetList.addRow({
+      rank: idx + 1,
+      username: m.username,
+      name: m.name,
+      phone: m.phone,
+      credit: m.credit,
+      lastOnline: m.lastOnline || '-',
+      registeredAt: m.registeredAt || '-'
+    });
+    row.height = 22;
+
+    row.getCell('rank').alignment = { horizontal: 'center', vertical: 'middle' };
+    row.getCell('username').alignment = { horizontal: 'center', vertical: 'middle' };
+    row.getCell('name').alignment = { horizontal: 'left', vertical: 'middle' };
+    row.getCell('phone').alignment = { horizontal: 'center', vertical: 'middle' };
+    row.getCell('credit').alignment = { horizontal: 'right', vertical: 'middle' };
+    row.getCell('credit').numFmt = '#,##0.00';
+    row.getCell('credit').font = {
+      name: 'Segoe UI',
+      bold: true,
+      color: { argb: m.credit >= 1000 ? 'FFD97706' : 'FF0284C7' }
+    };
+    row.getCell('lastOnline').alignment = { horizontal: 'center', vertical: 'middle' };
+    row.getCell('registeredAt').alignment = { horizontal: 'center', vertical: 'middle' };
+
+    if (idx % 2 === 1) {
+      row.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      });
+    }
+  });
+
+  const totalRow = sheetList.addRow({
+    rank: '',
+    username: 'รวมทั้งหมด',
+    name: `${targetList.length.toLocaleString('th-TH')} ยูส`,
+    phone: '',
+    credit: totalBalance,
+    lastOnline: '',
+    registeredAt: ''
+  });
+  totalRow.height = 28;
+  totalRow.eachCell((cell) => {
+    cell.font = { name: 'Segoe UI', bold: true, size: 11, color: { argb: 'FF0F172A' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
+    cell.border = {
+      top: { style: 'medium', color: { argb: 'FF0284C7' } },
+      bottom: { style: 'double', color: { argb: 'FF0F172A' } }
+    };
+  });
+  totalRow.getCell('username').alignment = { horizontal: 'center', vertical: 'middle' };
+  totalRow.getCell('name').alignment = { horizontal: 'center', vertical: 'middle' };
+  totalRow.getCell('credit').alignment = { horizontal: 'right', vertical: 'middle' };
+  totalRow.getCell('credit').numFmt = '#,##0.00';
+
+  // Sheet 2: สรุปภาพรวมยอดค้าง
+  const sheetSummary = workbook.addWorksheet('สรุปภาพรวมยอดค้าง', { views: [{ showGridLines: true }] });
+  sheetSummary.columns = [
+    { header: 'รายการสรุป', key: 'label', width: 34 },
+    { header: 'ค่าข้อมูล / จำนวน', key: 'value', width: 24 },
+    { header: 'หมายเหตุ', key: 'note', width: 32 }
+  ];
+
+  const sumHeader = sheetSummary.getRow(1);
+  sumHeader.height = 30;
+  sumHeader.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0284C7' } };
+    cell.font = { name: 'Segoe UI', bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  const minFilter = Number(options.minBalance) || 0;
+  const kpis = [
+    { label: 'เวลาที่ดึงข้อมูล', value: baseSummary.fetchedAtText || '-', note: 'เวลาอ้างอิงจากระบบ' },
+    { label: 'สมาชิกที่สแกนทั้งหมด (คน)', value: baseSummary.totalScanned || 0, note: 'รวมทุกยูสในระบบ', isInt: true },
+    {
+      label: 'จำนวนยูสที่มียอดคงเหลือ (ตามเงื่อนไข)',
+      value: targetList.length,
+      note: minFilter > 0 ? `กรองยอดขั้นต่ำ >= ฿${minFilter.toLocaleString('th-TH')}` : 'เฉพาะยอด > 0 บาท',
+      isInt: true
+    },
+    { label: 'ยอดเงินคงเหลือรวมทั้งหมด (บาท)', value: totalBalance, note: 'ผลรวมยอดค้างในยูสทั้งหมดที่ส่งออก', isMoney: true, highlight: true },
+    { label: 'ยอดค้างเฉลี่ยต่อยูส (บาท)', value: avgBalance, note: 'ยอดรวม ÷ จำนวนยูสที่มียอดค้าง', isMoney: true },
+    {
+      label: 'ยอดค้างสูงสุด (บาท)',
+      value: maxRow ? maxRow.credit : 0,
+      note: maxRow ? `ยูสเซอร์: ${maxRow.username}` : '-',
+      isMoney: true
+    }
+  ];
+
+  kpis.forEach((kpi) => {
+    const r = sheetSummary.addRow({ label: kpi.label, value: kpi.value, note: kpi.note });
+    r.height = 24;
+    r.getCell('label').font = { name: 'Segoe UI', bold: Boolean(kpi.highlight), size: 11 };
+    r.getCell('value').alignment = { horizontal: 'right', vertical: 'middle' };
+    if (kpi.isMoney) {
+      r.getCell('value').numFmt = '#,##0.00';
+      r.getCell('value').font = { name: 'Segoe UI', bold: true, size: kpi.highlight ? 13 : 11, color: { argb: kpi.highlight ? 'FF0284C7' : 'FF0F172A' } };
+    } else if (kpi.isInt) {
+      r.getCell('value').numFmt = '#,##0';
+      r.getCell('value').font = { name: 'Segoe UI', bold: true, size: 11 };
+    }
+    if (kpi.highlight) {
+      r.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE0F2FE' } };
+      });
+    }
+  });
+
+  sheetSummary.addRow({ label: '', value: '', note: '' });
+  const tierHeader = sheetSummary.addRow({ label: 'ช่วงยอดเงินคงเหลือ (Breakdown)', value: 'จำนวนยูส (คน)', note: 'ยอดรวมในช่วง (บาท)' });
+  tierHeader.height = 26;
+  tierHeader.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    cell.font = { name: 'Segoe UI', bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  const buckets = [
+    { label: '≥ 10,000 บาท', test: (c) => c >= 10000 },
+    { label: '1,000 – 9,999.99 บาท', test: (c) => c >= 1000 && c < 10000 },
+    { label: '100 – 999.99 บาท', test: (c) => c >= 100 && c < 1000 },
+    { label: '1 – 99.99 บาท', test: (c) => c >= 1 && c < 100 },
+    { label: 'น้อยกว่า 1 บาท (> 0 – 0.99)', test: (c) => c > 0 && c < 1 }
+  ];
+
+  buckets.forEach((b, idx) => {
+    const matched = targetList.filter((r) => b.test(r.credit));
+    const sumBucket = Math.round(matched.reduce((s, r) => s + r.credit, 0) * 100) / 100;
+    const row = sheetSummary.addRow({ label: b.label, value: matched.length, note: sumBucket });
+    row.height = 22;
+    row.getCell('value').alignment = { horizontal: 'right', vertical: 'middle' };
+    row.getCell('value').numFmt = '#,##0';
+    row.getCell('note').alignment = { horizontal: 'right', vertical: 'middle' };
+    row.getCell('note').numFmt = '#,##0.00';
+    row.getCell('note').font = { name: 'Segoe UI', bold: true };
+    if (idx % 2 === 1) {
+      row.eachCell((cell) => {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      });
+    }
+  });
+
+  const dateTag = localDate(new Date());
+  const defaultFilename = `NK_ยอดเงินคงเหลือในยูส_${dateTag}.xlsx`;
+  const outputPath = savePath || path.join(os.homedir(), 'Downloads', defaultFilename);
+
+  const dir = path.dirname(outputPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  await workbook.xlsx.writeFile(outputPath);
+
+  return {
+    ok: true,
+    filePath: outputPath,
+    rowCount: targetList.length,
+    totalBalance
+  };
+}
+
 /**
  * 5. ดึงข้อมูลรายงานกระทบยอดการเงิน (Reconciliation & Audit Engine)
  * วิเคราะห์เงินสดจริง (Cash In / Out) เทียบกับ เครดิตลม (ปรับยอด/โบนัส/แต้ม)
@@ -3929,6 +4443,10 @@ module.exports = {
   fetchLatestMonthDepositors,
   cancelLatestMonthDepositors,
   exportLatestMonthDepositorsWorkbook,
+  fetchMemberBalances,
+  cancelMemberBalances,
+  exportMemberBalancesWorkbook,
+  extractMemberCredit,
   getTwoRecentMonths,
   getMonthDateRanges
 };

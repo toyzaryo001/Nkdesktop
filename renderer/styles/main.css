@@ -2563,6 +2563,27 @@ body.light-theme .btn-mode-toggle.active {
   color: #047857 !important;
 }
 
+.btn-balance-min-pill {
+  height: 32px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.btn-balance-min-pill.active {
+  background: rgba(56, 189, 248, 0.2) !important;
+  border-color: #38bdf8 !important;
+  color: #38bdf8 !important;
+  font-weight: 700;
+}
+
+body.light-theme .btn-balance-min-pill.active {
+  background: #e0f2fe !important;
+  border-color: #0284c7 !important;
+  color: #0369a1 !important;
+}
+
 .daily-table-responsive {
   width: 100%;
   overflow-x: auto;

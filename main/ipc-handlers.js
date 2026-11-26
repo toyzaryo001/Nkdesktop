@@ -185,6 +185,14 @@ function register({ ipcMain, mainWindow, store, auth, apiEngine, withdrawEngine,
   ipcMain.handle('report-export-latest-month-depositors', (_e, savePath, config) => reportEngine.exportLatestMonthDepositorsWorkbook(savePath, config));
   ipcMain.handle('report-get-two-recent-months', (_e, refDate) => reportEngine.getTwoRecentMonths(refDate));
 
+  // 5. รายงานยูสเซอร์ที่มียอดเงินคงเหลือในยูส
+  ipcMain.handle('report-fetch-member-balances', (_e, config) => reportEngine.fetchMemberBalances(config));
+  ipcMain.handle('report-cancel-member-balances', () => {
+    reportEngine.cancelMemberBalances?.();
+    return true;
+  });
+  ipcMain.handle('report-export-member-balances', (_e, savePath, config) => reportEngine.exportMemberBalancesWorkbook(savePath, config));
+
   ipcMain.handle('report-open-file', (_e, filePath) => {
     if (filePath) shell.openPath(filePath);
     return true;

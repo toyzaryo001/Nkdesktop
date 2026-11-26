@@ -86,6 +86,15 @@ contextBridge.exposeInMainWorld('nkAPI', {
   },
   exportLatestMonthDepositorsExcel: (savePath, config) => ipcRenderer.invoke('report-export-latest-month-depositors', savePath, config),
   getTwoRecentMonths: (refDate) => ipcRenderer.invoke('report-get-two-recent-months', refDate),
+
+  // 5. รายงานยูสเซอร์ที่มียอดเงินคงเหลือในยูส
+  fetchMemberBalances: (config) => ipcRenderer.invoke('report-fetch-member-balances', config),
+  cancelMemberBalances: () => ipcRenderer.invoke('report-cancel-member-balances'),
+  onMemberBalancesProgress: (callback) => {
+    ipcRenderer.on('member-balance-progress', (_event, data) => callback(data));
+  },
+  exportMemberBalancesExcel: (savePath, config) => ipcRenderer.invoke('report-export-member-balances', savePath, config),
+
   openFile: (filePath) => ipcRenderer.invoke('report-open-file', filePath),
 
   // Analyzer

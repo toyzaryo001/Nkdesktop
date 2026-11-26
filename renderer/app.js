@@ -3886,6 +3886,437 @@ if (document.readyState === 'loading') {
 }
 
 // ==========================================
+// 5. ดึงยูสเซอร์ที่มียอดเงินคงเหลือในยูส (MEMBER REMAINING BALANCES)
+// ==========================================
+let memberBalanceAllRows = [];
+let memberBalanceSummary = null;
+let memberBalanceMinAmount = 0;
+let memberBalanceSearchQuery = '';
+let memberBalanceSortBy = 'credit_desc';
+let memberBalanceShowAll = false;
+
+function getFilteredMemberBalances() {
+  const minVal = Number(memberBalanceMinAmount) || 0;
+  let list = memberBalanceAllRows.filter((r) => (minVal > 0 ? r.credit >= minVal : r.credit > 0));
+
+  if (memberBalanceSearchQuery) {
+    const q = memberBalanceSearchQuery;
+    const qDigits = q.replace(/[^0-9]/g, '');
+    list = list.filter((r) =>
+      r.username.toLowerCase().includes(q) ||
+      (r.name && r.name.toLowerCase().includes(q)) ||
+      (r.phone && (r.phone.toLowerCase().includes(q) || (qDigits && r.phone.replace(/[^0-9]/g, '').includes(qDigits))))
+    );
+  }
+
+  list.sort((a, b) => {
+    if (memberBalanceSortBy === 'credit_asc') return a.credit - b.credit || b.lastOnlineTs - a.lastOnlineTs;
+    if (memberBalanceSortBy === 'online_desc') return b.lastOnlineTs - a.lastOnlineTs || b.credit - a.credit;
+    if (memberBalanceSortBy === 'online_asc') return a.lastOnlineTs - b.lastOnlineTs || b.credit - a.credit;
+    return b.credit - a.credit || b.lastOnlineTs - a.lastOnlineTs;
+  });
+
+  return list;
+}
+
+function renderMemberBalanceView() {
+  const tbody = document.getElementById('memberBalanceTableBody');
+  const tfoot = document.getElementById('memberBalanceTableFooter');
+  const infoEl = document.getElementById('memberBalanceTableInfo');
+  const btnShowAll = document.getElementById('btnMemberBalanceShowAll');
+  if (!tbody) return;
+
+  const filtered = getFilteredMemberBalances();
+  const totalBalance = Math.round(filtered.reduce((s, r) => s + (r.credit || 0), 0) * 100) / 100;
+  const count = filtered.length;
+  const avgBalance = count ? Math.round((totalBalance / count) * 100) / 100 : 0;
+
+  let maxRow = null;
+  for (const r of filtered) {
+    if (!maxRow || r.credit > maxRow.credit) maxRow = r;
+  }
+
+  const grandTotalAll = memberBalanceSummary?.totalRemainingBalance || 0;
+  const totalCountAll = memberBalanceSummary?.usersWithBalanceCount ?? memberBalanceAllRows.length;
+  const totalScanned = memberBalanceSummary?.totalScanned ?? totalCountAll;
+  const isFiltered = count !== memberBalanceAllRows.length || memberBalanceMinAmount > 0 || Boolean(memberBalanceSearchQuery);
+
+  // Update Stat Cards
+  const elTotAmt = document.getElementById('statBalanceTotalAmount');
+  const elTotSub = document.getElementById('statBalanceTotalSub');
+  const elUserCnt = document.getElementById('statBalanceUserCount');
+  const elScanHint = document.getElementById('statBalanceScannedHint');
+  const elMaxAmt = document.getElementById('statBalanceMaxAmount');
+  const elMaxUser = document.getElementById('statBalanceMaxUser');
+  const elAvgAmt = document.getElementById('statBalanceAvgAmount');
+  const elFetchedTime = document.getElementById('statBalanceFetchedTime');
+
+  if (elTotAmt) elTotAmt.textContent = '฿' + totalBalance.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (elTotSub) {
+    elTotSub.textContent = isFiltered
+      ? `ตามตัวกรอง (${count.toLocaleString('th-TH')} ยูส · ยอดรวมจริงทั้งหมด ฿${grandTotalAll.toLocaleString('th-TH', { minimumFractionDigits: 2 })})`
+      : `รวมทั้งหมด ${count.toLocaleString('th-TH')} ยูสที่มียอดเงินค้าง`;
+  }
+  if (elUserCnt) elUserCnt.textContent = `${count.toLocaleString('th-TH')} คน`;
+  if (elScanHint) {
+    elScanHint.textContent = isFiltered
+      ? `กรองจาก ${totalCountAll.toLocaleString('th-TH')} ยูส (สแกนทั้งหมด ${totalScanned.toLocaleString('th-TH')} คน)`
+      : `สแกนทั้งหมด ${totalScanned.toLocaleString('th-TH')} คน`;
+  }
+  if (elMaxAmt) elMaxAmt.textContent = '฿' + (maxRow ? maxRow.credit : 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (elMaxUser) elMaxUser.textContent = maxRow ? `ยูส: ${maxRow.username}` : '-';
+  if (elAvgAmt) elAvgAmt.textContent = '฿' + avgBalance.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (elFetchedTime) elFetchedTime.textContent = memberBalanceSummary?.fetchedAtText ? `อัปเดต: ${memberBalanceSummary.fetchedAtText}` : '-';
+
+  // Render Table Body
+  if (!count) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state" style="text-align:center; padding:30px; color:var(--text-dim);">ไม่พบยูสเซอร์ที่มียอดเงินคงเหลือตามเงื่อนไขที่เลือก</td></tr>';
+    if (tfoot) tfoot.innerHTML = '';
+    if (infoEl) infoEl.textContent = `แสดง 0 รายการ (จากทั้งหมด ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส)`;
+    if (btnShowAll) btnShowAll.style.display = 'none';
+    return;
+  }
+
+  const renderLimit = 300;
+  const displayRows = memberBalanceShowAll ? filtered : filtered.slice(0, renderLimit);
+
+  tbody.innerHTML = displayRows.map((m, idx) => {
+    const creditColor = m.credit >= 1000 ? '#f59e0b' : '#38bdf8';
+    return `
+      <tr style="border-bottom:1px solid var(--border-subtle); height:38px;">
+        <td style="padding:8px 8px; text-align:center; color:var(--text-dim); font-size:11px;">${idx + 1}</td>
+        <td style="padding:8px 10px; text-align:center; font-weight:700; color:var(--accent); font-family:monospace;">${escapeHtml(m.username)}</td>
+        <td style="padding:8px 12px; text-align:left; color:var(--text);">${escapeHtml(m.name || '-')}</td>
+        <td style="padding:8px 10px; text-align:center; color:var(--text-muted); font-family:monospace;">${escapeHtml(m.phone || '-')}</td>
+        <td style="padding:8px 12px; text-align:right; font-variant-numeric:tabular-nums; font-weight:800; color:${creditColor}; background:rgba(56,189,248,0.06);">฿${(m.credit || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        <td style="padding:8px 10px; text-align:center; font-size:12px; color:var(--text-muted); font-family:monospace;">${escapeHtml(m.lastOnline || '-')}</td>
+        <td style="padding:8px 10px; text-align:center; font-size:11.5px; color:var(--text-dim); font-family:monospace;">${escapeHtml(m.registeredAt || '-')}</td>
+      </tr>
+    `;
+  }).join('');
+
+  if (tfoot) {
+    tfoot.innerHTML = `
+      <tr>
+        <td style="padding:10px 8px; text-align:center;"></td>
+        <td style="padding:10px 10px; text-align:center; color:#38bdf8;">รวมทั้งหมด</td>
+        <td style="padding:10px 12px; text-align:left; color:#e2e8f0;">${count.toLocaleString('th-TH')} ยูส</td>
+        <td style="padding:10px 10px; text-align:center;"></td>
+        <td style="padding:10px 12px; text-align:right; font-variant-numeric:tabular-nums; font-size:13.5px; color:#38bdf8;">฿${totalBalance.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        <td colspan="2" style="padding:10px 10px; text-align:center; font-size:11px; color:var(--text-dim); font-weight:500;">${isFiltered ? '(รวมตามเงื่อนไขที่กรอง)' : '(รวมทุกยูสที่มียอดค้าง)'}</td>
+      </tr>
+    `;
+  }
+
+  if (infoEl) {
+    infoEl.textContent = displayRows.length < count
+      ? `แสดง ${displayRows.length.toLocaleString('th-TH')} จาก ${count.toLocaleString('th-TH')} รายการ (มียอดค้างทั้งหมด ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส)`
+      : `แสดง ${count.toLocaleString('th-TH')} รายการ (มียอดค้างทั้งหมด ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส)`;
+  }
+
+  if (btnShowAll) {
+    btnShowAll.style.display = (count > renderLimit && !memberBalanceShowAll) ? 'inline-flex' : 'none';
+  }
+}
+
+if (window.nkAPI && window.nkAPI.onMemberBalancesProgress) {
+  window.nkAPI.onMemberBalancesProgress((data) => {
+    const box = document.getElementById('memberBalanceProgressBarContainer');
+    const bar = document.getElementById('memberBalanceProgressBarFill');
+    const pct = document.getElementById('memberBalanceProgressPercent');
+    const txt = document.getElementById('memberBalanceProgressText');
+    if (box && box.style.display === 'none') box.style.display = 'block';
+    if (bar && data.percent !== undefined) bar.style.width = `${Math.min(100, Math.max(0, data.percent))}%`;
+    if (pct && data.percent !== undefined) pct.textContent = `${data.percent}%`;
+    if (txt && data.message) txt.textContent = data.message;
+  });
+}
+
+const btnFetchMemberBalances = document.getElementById('btnFetchMemberBalances');
+const btnCancelMemberBalances = document.getElementById('btnCancelMemberBalances');
+
+if (btnFetchMemberBalances) {
+  btnFetchMemberBalances.addEventListener('click', async () => {
+    const statusEl = document.getElementById('statusMemberBalances');
+    const container = document.getElementById('containerMemberBalanceResults');
+    const progressBox = document.getElementById('memberBalanceProgressBarContainer');
+    const progressBar = document.getElementById('memberBalanceProgressBarFill');
+    const progressText = document.getElementById('memberBalanceProgressText');
+    const progressPct = document.getElementById('memberBalanceProgressPercent');
+
+    if (progressBox) progressBox.style.display = 'block';
+    if (progressBar) progressBar.style.width = '0%';
+    if (progressPct) progressPct.textContent = '0%';
+    if (progressText) progressText.textContent = '⏳ กำลังเตรียมเชื่อมต่อข้อมูลสมาชิกทั้งหมด...';
+    if (btnCancelMemberBalances) {
+      btnCancelMemberBalances.disabled = false;
+      btnCancelMemberBalances.textContent = '⏹️ หยุดดึงข้อมูล (แสดงเท่าที่ได้)';
+    }
+
+    if (statusEl) statusEl.textContent = '⏳ กำลังสแกนยอดเงินคงเหลือในยูสเซอร์ทั้งหมดผ่าน API...';
+    btnFetchMemberBalances.disabled = true;
+
+    try {
+      const res = await window.nkAPI.fetchMemberBalances({});
+
+      if (res && res.ok) {
+        memberBalanceAllRows = res.rows || [];
+        memberBalanceSummary = res.summary || null;
+        memberBalanceShowAll = false;
+
+        renderMemberBalanceView();
+
+        if (container) container.style.display = 'block';
+        if (statusEl) {
+          const sum = res.summary || {};
+          const totStr = Number(sum.totalRemainingBalance || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          if (res.isCancelled) {
+            statusEl.textContent = `⏹️ หยุดดึงข้อมูลตามคำสั่ง · สแกน ${Number(sum.totalScanned || 0).toLocaleString('th-TH')} ยูส พบยอดเงินคงเหลือ ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${totStr})`;
+          } else {
+            statusEl.textContent = `✅ ดึงข้อมูลสำเร็จ! สแกน ${Number(sum.totalScanned || 0).toLocaleString('th-TH')} ยูส · พบยูสมียอดเงินคงเหลือ ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส (ยอดค้างรวม ฿${totStr})`;
+          }
+        }
+
+        showToast({
+          type: 'success',
+          badge: 'ยอดเงินคงเหลือ',
+          title: 'ดึงข้อมูลยอดเงินคงเหลือสำเร็จ!',
+          detail: `พบ ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส รวมยอดค้าง ฿${Number(res.summary?.totalRemainingBalance || 0).toLocaleString('th-TH', { minimumFractionDigits: 2 })}`,
+          badgeColor: '#0ea5e9'
+        });
+      }
+    } catch (err) {
+      if (statusEl) statusEl.textContent = '❌ ล้มเหลว: ' + (err?.message || err);
+      showToast({
+        type: 'error',
+        badge: 'Error',
+        title: 'ดึงยอดเงินคงเหลือไม่สำเร็จ',
+        detail: err?.message || String(err),
+        badgeColor: '#ef4444'
+      });
+    } finally {
+      if (progressBox) progressBox.style.display = 'none';
+      btnFetchMemberBalances.disabled = false;
+      if (btnCancelMemberBalances) {
+        btnCancelMemberBalances.disabled = false;
+        btnCancelMemberBalances.textContent = '⏹️ หยุดดึงข้อมูล (แสดงเท่าที่ได้)';
+      }
+    }
+  });
+}
+
+if (btnCancelMemberBalances) {
+  btnCancelMemberBalances.addEventListener('click', async () => {
+    btnCancelMemberBalances.disabled = true;
+    btnCancelMemberBalances.textContent = '⏳ กำลังหยุด...';
+    try {
+      await window.nkAPI.cancelMemberBalances?.();
+    } catch (e) {}
+  });
+}
+
+const btnClearMemberBalances = document.getElementById('btnClearMemberBalances');
+if (btnClearMemberBalances) {
+  btnClearMemberBalances.addEventListener('click', () => {
+    memberBalanceAllRows = [];
+    memberBalanceSummary = null;
+    memberBalanceMinAmount = 0;
+    memberBalanceSearchQuery = '';
+    memberBalanceSortBy = 'credit_desc';
+    memberBalanceShowAll = false;
+
+    const container = document.getElementById('containerMemberBalanceResults');
+    if (container) container.style.display = 'none';
+    const progressBox = document.getElementById('memberBalanceProgressBarContainer');
+    if (progressBox) progressBox.style.display = 'none';
+    const statusEl = document.getElementById('statusMemberBalances');
+    if (statusEl) statusEl.textContent = '';
+    const statusExport = document.getElementById('statusExportMemberBalances');
+    if (statusExport) statusExport.textContent = '';
+    const searchEl = document.getElementById('searchMemberBalanceTable');
+    if (searchEl) searchEl.value = '';
+    const minEl = document.getElementById('inputMemberBalanceMin');
+    if (minEl) minEl.value = '';
+    const sortEl = document.getElementById('selMemberBalanceSort');
+    if (sortEl) sortEl.value = 'credit_desc';
+
+    document.querySelectorAll('#memberBalanceMinPills .btn-balance-min-pill').forEach((b, idx) => {
+      b.classList.toggle('active', idx === 0);
+    });
+  });
+}
+
+const searchMemberBalanceInput = document.getElementById('searchMemberBalanceTable');
+if (searchMemberBalanceInput) {
+  searchMemberBalanceInput.addEventListener('input', (e) => {
+    memberBalanceSearchQuery = e.target.value.trim().toLowerCase();
+    memberBalanceShowAll = false;
+    renderMemberBalanceView();
+  });
+}
+
+const inputMemberBalanceMin = document.getElementById('inputMemberBalanceMin');
+if (inputMemberBalanceMin) {
+  inputMemberBalanceMin.addEventListener('input', (e) => {
+    const val = Number(e.target.value);
+    memberBalanceMinAmount = Number.isFinite(val) && val > 0 ? val : 0;
+    memberBalanceShowAll = false;
+    document.querySelectorAll('#memberBalanceMinPills .btn-balance-min-pill').forEach((btn) => {
+      btn.classList.toggle('active', Number(btn.dataset.min || 0) === memberBalanceMinAmount);
+    });
+    renderMemberBalanceView();
+  });
+}
+
+const memberBalanceMinPills = document.getElementById('memberBalanceMinPills');
+if (memberBalanceMinPills) {
+  memberBalanceMinPills.addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-balance-min-pill');
+    if (!btn) return;
+    const minVal = Number(btn.dataset.min || 0);
+    memberBalanceMinAmount = Number.isFinite(minVal) && minVal > 0 ? minVal : 0;
+    memberBalanceShowAll = false;
+
+    memberBalanceMinPills.querySelectorAll('.btn-balance-min-pill').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+
+    if (inputMemberBalanceMin) {
+      inputMemberBalanceMin.value = memberBalanceMinAmount > 0 ? String(memberBalanceMinAmount) : '';
+    }
+    renderMemberBalanceView();
+  });
+}
+
+const selMemberBalanceSort = document.getElementById('selMemberBalanceSort');
+if (selMemberBalanceSort) {
+  selMemberBalanceSort.addEventListener('change', (e) => {
+    memberBalanceSortBy = e.target.value || 'credit_desc';
+    renderMemberBalanceView();
+  });
+}
+
+const btnMemberBalanceShowAll = document.getElementById('btnMemberBalanceShowAll');
+if (btnMemberBalanceShowAll) {
+  btnMemberBalanceShowAll.addEventListener('click', () => {
+    memberBalanceShowAll = true;
+    renderMemberBalanceView();
+  });
+}
+
+const btnCopyMemberBalanceSummary = document.getElementById('btnCopyMemberBalanceSummary');
+if (btnCopyMemberBalanceSummary) {
+  btnCopyMemberBalanceSummary.addEventListener('click', async () => {
+    const filtered = getFilteredMemberBalances();
+    if (!filtered.length) {
+      showToast({
+        type: 'warning',
+        badge: 'คัดลอก',
+        title: 'ไม่มีข้อมูลสำหรับคัดลอก',
+        detail: 'กรุณาดึงข้อมูลยูสที่มียอดเงินคงเหลือก่อน',
+        badgeColor: '#f59e0b'
+      });
+      return;
+    }
+
+    const totalBalance = Math.round(filtered.reduce((s, r) => s + (r.credit || 0), 0) * 100) / 100;
+    const lines = [
+      '💰 สรุปยอดเงินคงเหลือในยูสเซอร์',
+      `🕒 เวลาที่ดึง: ${memberBalanceSummary?.fetchedAtText || '-'}`,
+      `👥 จำนวนยูสที่มียอดค้าง: ${filtered.length.toLocaleString('th-TH')} ยูส`,
+      `💵 ยอดรวมทั้งหมดที่ค้างในยูส: ฿${totalBalance.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      '----------------------------------------',
+      ...filtered.map((m, idx) =>
+        `${idx + 1}. ${m.username} | ฿${(m.credit || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} | ออนไลน์ล่าสุด: ${m.lastOnline || '-'}`
+      )
+    ];
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      showToast({
+        type: 'success',
+        badge: 'คัดลอกแล้ว',
+        title: '📋 คัดลอกสรุปยอดคงเหลือเรียบร้อย',
+        detail: `คัดลอกข้อมูล ${filtered.length.toLocaleString('th-TH')} ยูส (รวม ฿${totalBalance.toLocaleString('th-TH', { minimumFractionDigits: 2 })})`,
+        badgeColor: '#10b981'
+      });
+    } catch (err) {
+      showToast({
+        type: 'error',
+        badge: 'Error',
+        title: 'คัดลอกไม่สำเร็จ',
+        detail: err?.message || String(err),
+        badgeColor: '#ef4444'
+      });
+    }
+  });
+}
+
+const btnExportMemberBalanceExcel = document.getElementById('btnExportMemberBalanceExcel');
+if (btnExportMemberBalanceExcel) {
+  btnExportMemberBalanceExcel.addEventListener('click', async () => {
+    const statusExport = document.getElementById('statusExportMemberBalances');
+    if (!memberBalanceAllRows || !memberBalanceAllRows.length) {
+      showToast({
+        type: 'warning',
+        badge: 'Excel',
+        title: 'ไม่มีข้อมูลสำหรับส่งออก',
+        detail: 'กรุณากดดึงข้อมูลยูสที่มียอดเงินคงเหลือก่อนทำการส่งออกไฟล์',
+        badgeColor: '#f59e0b'
+      });
+      return;
+    }
+
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const now = new Date();
+    const dateStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+    const defaultFilename = `NK_ยอดเงินคงเหลือในยูส_${dateStr}.xlsx`;
+    const savePath = await window.nkAPI.selectSavePath(defaultFilename);
+    if (!savePath) return;
+
+    const origHtml = btnExportMemberBalanceExcel.innerHTML;
+    btnExportMemberBalanceExcel.disabled = true;
+    btnExportMemberBalanceExcel.innerHTML = '<span>⏳</span><span>กำลังสร้างไฟล์ Excel...</span>';
+    if (statusExport) statusExport.textContent = '⏳ กำลังสร้างไฟล์ Excel...';
+
+    try {
+      const res = await window.nkAPI.exportMemberBalancesExcel(savePath, {
+        minBalance: memberBalanceMinAmount,
+        sortBy: memberBalanceSortBy
+      });
+
+      if (res && res.ok) {
+        if (statusExport) {
+          statusExport.innerHTML = `✅ บันทึกสำเร็จ (${res.rowCount.toLocaleString('th-TH')} ยูส): <a href="#" id="linkOpenMemberBalance" style="color:var(--accent); font-weight:700; text-decoration:underline;">เปิดไฟล์ Excel</a>`;
+          document.getElementById('linkOpenMemberBalance')?.addEventListener('click', (e) => {
+            e.preventDefault();
+            window.nkAPI.openFile(res.filePath);
+          });
+        }
+        showToast({
+          type: 'success',
+          badge: 'Excel',
+          title: '📊 ส่งออก Excel สำเร็จ!',
+          detail: `บันทึก ${res.rowCount.toLocaleString('th-TH')} ยูส (รวม ฿${Number(res.totalBalance || 0).toLocaleString('th-TH', { minimumFractionDigits: 2 })})`,
+          badgeColor: '#0ea5e9'
+        });
+      }
+    } catch (err) {
+      if (statusExport) statusExport.textContent = '❌ ส่งออกไม่สำเร็จ: ' + (err?.message || err);
+      showToast({
+        type: 'error',
+        badge: 'Excel',
+        title: '❌ ส่งออกไฟล์ไม่สำเร็จ',
+        detail: err?.message || String(err),
+        badgeColor: '#ef4444'
+      });
+    } finally {
+      btnExportMemberBalanceExcel.disabled = false;
+      btnExportMemberBalanceExcel.innerHTML = origHtml;
+    }
+  });
+}
+
+// ==========================================
 // 6.5 CUSTOMER RETENTION & COHORT SEGMENTATION
 // ==========================================
 let cohortAllRows = [];
