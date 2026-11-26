@@ -3087,9 +3087,12 @@ function sortAndFilterMemberBalanceRows(rows, options = {}) {
 async function fetchMemberBalances(config = {}) {
   isMemberBalanceCancelled = false;
 
+  const scanScope = ['all', 'has_deposit', 'recent_30d', 'recent_7d'].includes(config.scanScope)
+    ? config.scanScope
+    : 'all';
   const requestId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const startedAt = Date.now();
-  const startMsg = 'กำลังเชื่อมต่อ API เพื่อดึงข้อมูลสมาชิกทั้งหมด...';
+  const startMsg = 'กำลังเชื่อมต่อ API เพื่อดึงรายชื่อสมาชิกทั้งหมด...';
 
   store.set('memberBalanceState', {
     status: 'starting',
@@ -3113,7 +3116,7 @@ async function fetchMemberBalances(config = {}) {
     const context = await apiEngine.getApiBusinessContext();
     const pageSize = 200;
 
-    // 1. Fetch Page 1 of /members
+    // Phase 1 (0% -> 15%): Fetch Page 1 of /members
     const firstPayload = await apiEngine.apiFetchJson('/members', {
       page: 1,
       limit: pageSize,
@@ -3126,10 +3129,10 @@ async function fetchMemberBalances(config = {}) {
     const totalPages = paging.totalPages || (firstRaw.length < pageSize ? 1 : 0);
 
     const allMembersRaw = [...firstRaw];
-    let completed = 1;
+    let completedPages = 1;
 
-    const initialPercent = totalPages > 0 ? Math.round((1 / totalPages) * 100) : 100;
-    const initialMsg = `กำลังสแกนยอดคงเหลือยูสเซอร์ · หน้า 1/${totalPages || '?'} (${allMembersRaw.length.toLocaleString('th-TH')} รายการ · ${initialPercent}%)`;
+    const initialPercent = totalPages > 0 ? Math.min(15, Math.round((1 / totalPages) * 15)) : 15;
+    const initialMsg = `กำลังดึงรายชื่อสมาชิก · หน้า 1/${totalPages || '?'} (${allMembersRaw.length.toLocaleString('th-TH')} รายการ · ${initialPercent}%)`;
 
     store.set('memberBalanceState', {
       status: 'running',
@@ -3150,13 +3153,13 @@ async function fetchMemberBalances(config = {}) {
       message: initialMsg
     });
 
-    // 2. Fetch remaining pages concurrently
+    // Fetch remaining pages concurrently
     if (totalPages > 1) {
       const pages = Array.from({ length: totalPages - 1 }, (_, i) => i + 2);
       const concurrency = 10;
       let cursor = 0;
 
-      const worker = async () => {
+      const pageWorker = async () => {
         while (cursor < pages.length) {
           if (isMemberBalanceCancelled) break;
           const page = pages[cursor++];
@@ -3170,18 +3173,19 @@ async function fetchMemberBalances(config = {}) {
             const raw = apiEngine.apiDataArray(pagePayload);
             allMembersRaw.push(...raw);
           } catch (fetchErr) {
+            if (fetchErr?.auth) throw fetchErr;
             console.warn(`[MemberBalance] Warning fetching members page ${page}:`, fetchErr?.message || fetchErr);
           }
 
-          completed++;
-          const percent = totalPages > 0 ? Math.round((completed / totalPages) * 100) : 0;
-          const progressMsg = `กำลังสแกนยอดคงเหลือยูสเซอร์ · หน้า ${completed}/${totalPages} (${allMembersRaw.length.toLocaleString('th-TH')} รายการ · ${percent}%)`;
+          completedPages++;
+          const percent = totalPages > 0 ? Math.min(15, Math.round((completedPages / totalPages) * 15)) : 15;
+          const progressMsg = `กำลังดึงรายชื่อสมาชิก · หน้า ${completedPages}/${totalPages} (${allMembersRaw.length.toLocaleString('th-TH')} รายการ · ${percent}%)`;
 
           store.set('memberBalanceState', {
             status: 'running',
             requestId,
             message: progressMsg,
-            currentPage: completed,
+            currentPage: completedPages,
             totalPages,
             scannedCount: allMembersRaw.length,
             percent,
@@ -3189,7 +3193,7 @@ async function fetchMemberBalances(config = {}) {
           });
 
           sendMemberBalanceProgress({
-            current: completed,
+            current: completedPages,
             total: totalPages,
             rowCount: allMembersRaw.length,
             percent,
@@ -3198,42 +3202,144 @@ async function fetchMemberBalances(config = {}) {
         }
       };
 
-      await Promise.all(Array.from({ length: Math.min(concurrency, pages.length) }, () => worker()));
+      await Promise.all(Array.from({ length: Math.min(concurrency, pages.length) }, () => pageWorker()));
     }
 
-    // 3. Deduplicate & extract balance + last online
+    // Deduplicate members and prepare candidates for live wallet check
     const memberMap = new Map();
     for (const mem of allMembersRaw) {
       const username = String(mem.game_username || mem.username || '').trim();
-      if (!username || username === '-') continue;
+      const creditKey = username && username !== '-' ? username : (mem.id != null ? String(mem.id) : '');
+      if (!creditKey) continue;
 
-      const credit = extractMemberCredit(mem);
+      const dedupeKey = username && username !== '-' ? username : creditKey;
       const onlineRaw = mem.last_login || mem.last_online || mem.online_at || mem.last_active_at || mem.updated_at || '';
       const lastOnlineTs = parseTimestampMs(onlineRaw);
       const regDateRaw = mem.created_at || mem.registered_at || mem.register_at || '';
 
       const entry = {
-        username,
+        id: mem.id ?? null,
+        username: username || creditKey,
+        creditKey,
         name: mem.fullname || mem.name || [mem.first_name, mem.last_name].filter(Boolean).join(' ') || '-',
         phone: apiEngine.apiDisplayPhone(mem.phone || mem.line || '') || '-',
-        credit,
+        totalDeposit: extractMemberDeposit(mem),
+        listCredit: extractMemberCredit(mem),
         lastOnline: formatDateTimeDisplay(onlineRaw),
         lastOnlineTs,
         registeredAt: formatDateDisplay(regDateRaw)
       };
 
-      const prev = memberMap.get(username);
-      if (!prev || entry.credit > prev.credit || (entry.credit === prev.credit && entry.lastOnlineTs >= prev.lastOnlineTs)) {
-        memberMap.set(username, entry);
+      const prev = memberMap.get(dedupeKey);
+      if (!prev || entry.listCredit > prev.listCredit || (entry.listCredit === prev.listCredit && entry.lastOnlineTs >= prev.lastOnlineTs)) {
+        memberMap.set(dedupeKey, entry);
       }
     }
 
-    const totalScanned = memberMap.size;
+    const totalMembersAll = memberMap.size;
+    const nowMs = Date.now();
+    let candidates = Array.from(memberMap.values());
+
+    if (scanScope === 'has_deposit') {
+      candidates = candidates.filter((m) => m.totalDeposit > 0);
+    } else if (scanScope === 'recent_30d') {
+      candidates = candidates.filter((m) => m.lastOnlineTs >= nowMs - 30 * 86400000);
+    } else if (scanScope === 'recent_7d') {
+      candidates = candidates.filter((m) => m.lastOnlineTs >= nowMs - 7 * 86400000);
+    }
+
+    // Priority sort: check recently online / highest lifetime deposit members first
+    candidates.sort((a, b) => b.lastOnlineTs - a.lastOnlineTs || b.totalDeposit - a.totalDeposit);
+
+    // Phase 2 (15% -> 100%): Query live credit per member (/members/:creditKey/credit)
     const positiveRows = [];
-    for (const entry of memberMap.values()) {
-      if (entry.credit > 0) {
-        positiveRows.push(entry);
-      }
+    let checkedCount = 0;
+    let failedCount = 0;
+    let runningTotal = 0;
+    let authError = null;
+    let lastEmitAt = 0;
+
+    const prepMsg = candidates.length
+      ? `เตรียมเช็คเครดิตจริงจากกระเป๋าเกม ${candidates.length.toLocaleString('th-TH')} ยูส (จากทั้งหมด ${totalMembersAll.toLocaleString('th-TH')} ยูส)...`
+      : 'ไม่พบรายชื่อยูสเซอร์ตามขอบเขตที่เลือก';
+
+    sendMemberBalanceProgress({
+      current: 0,
+      total: candidates.length,
+      rowCount: 0,
+      percent: 15,
+      message: prepMsg
+    });
+
+    if (candidates.length > 0 && !isMemberBalanceCancelled) {
+      const creditConcurrency = Math.min(20, Math.max(5, Number(config.concurrency) || 15));
+      let idxCursor = 0;
+
+      const creditWorker = async () => {
+        while (idxCursor < candidates.length) {
+          if (isMemberBalanceCancelled || authError) break;
+          const candidate = candidates[idxCursor++];
+          try {
+            const creditRes = await apiEngine.apiFetchJson(
+              `/members/${encodeURIComponent(candidate.creditKey)}/credit`,
+              {},
+              { retries: 1, timeoutMs: 12000 }
+            );
+            const dataObj = (creditRes && typeof creditRes === 'object' && creditRes.data && typeof creditRes.data === 'object' && !Array.isArray(creditRes.data))
+              ? creditRes.data
+              : creditRes;
+            const liveCredit = extractMemberCredit(dataObj);
+            if (liveCredit > 0) {
+              const cashback = parseNumericCredit(dataObj?.cashback) || 0;
+              positiveRows.push({
+                username: candidate.username,
+                name: candidate.name,
+                phone: candidate.phone,
+                credit: liveCredit,
+                cashback,
+                lastOnline: candidate.lastOnline,
+                lastOnlineTs: candidate.lastOnlineTs,
+                registeredAt: candidate.registeredAt
+              });
+              runningTotal = Math.round((runningTotal + liveCredit) * 100) / 100;
+            }
+          } catch (err) {
+            if (err?.auth) {
+              authError = err;
+              break;
+            }
+            failedCount++;
+          }
+
+          checkedCount++;
+          const nowEmit = Date.now();
+          if (checkedCount % 10 === 0 || nowEmit - lastEmitAt >= 250 || checkedCount === candidates.length) {
+            lastEmitAt = nowEmit;
+            const percent = 15 + Math.round((checkedCount / Math.max(1, candidates.length)) * 85);
+            const progressMsg = `กำลังเช็คเครดิตจริง ${checkedCount.toLocaleString('th-TH')}/${candidates.length.toLocaleString('th-TH')} ยูส (${percent}%) · พบมียอดค้างแล้ว ${positiveRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${runningTotal.toLocaleString('th-TH', { minimumFractionDigits: 2 })})`;
+
+            store.set('memberBalanceState', {
+              status: 'running',
+              requestId,
+              message: progressMsg,
+              scannedCount: checkedCount,
+              percent,
+              startedAt
+            });
+
+            sendMemberBalanceProgress({
+              current: checkedCount,
+              total: candidates.length,
+              rowCount: positiveRows.length,
+              percent,
+              message: progressMsg
+            });
+          }
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(creditConcurrency, candidates.length) }, () => creditWorker()));
+      if (authError) throw authError;
     }
 
     positiveRows.sort((a, b) => b.credit - a.credit || b.lastOnlineTs - a.lastOnlineTs);
@@ -3249,7 +3355,11 @@ async function fetchMemberBalances(config = {}) {
     const fetchedAtText = formatDateTimeDisplay(new Date(fetchedAt).toISOString());
 
     const summary = {
-      totalScanned,
+      totalMembersAll,
+      candidatesTotal: candidates.length,
+      totalScanned: checkedCount,
+      failedCount,
+      scanScope,
       usersWithBalanceCount: positiveRows.length,
       totalRemainingBalance,
       avgBalance,
@@ -3265,12 +3375,13 @@ async function fetchMemberBalances(config = {}) {
       fetchedAt
     };
 
+    const failNote = failedCount > 0 ? ` · เช็คไม่สำเร็จ ${failedCount.toLocaleString('th-TH')} ยูส` : '';
     const finalState = {
       status: 'preview',
       requestId,
       message: isMemberBalanceCancelled
-        ? `⏹️ หยุดดึงข้อมูลตามคำสั่ง สแกน ${totalScanned.toLocaleString('th-TH')} ยูส พบมียอดเงิน ${positiveRows.length.toLocaleString('th-TH')} ยูส`
-        : `สแกน ${totalScanned.toLocaleString('th-TH')} ยูส · พบยูสมียอดเงินคงเหลือ ${positiveRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${totalRemainingBalance.toLocaleString('th-TH', { minimumFractionDigits: 2 })})`,
+        ? `⏹️ หยุดดึงข้อมูลตามคำสั่ง · เช็คเครดิตแล้ว ${checkedCount.toLocaleString('th-TH')}/${candidates.length.toLocaleString('th-TH')} ยูส พบมียอดเงิน ${positiveRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${totalRemainingBalance.toLocaleString('th-TH', { minimumFractionDigits: 2 })})${failNote}`
+        : `เช็คเครดิต ${checkedCount.toLocaleString('th-TH')}/${candidates.length.toLocaleString('th-TH')} ยูส · พบยูสมียอดเงินคงเหลือ ${positiveRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${totalRemainingBalance.toLocaleString('th-TH', { minimumFractionDigits: 2 })})${failNote}`,
       rowCount: positiveRows.length,
       summary,
       isCancelled: isMemberBalanceCancelled,
@@ -3417,9 +3528,17 @@ async function exportMemberBalancesWorkbook(savePath = null, options = {}) {
   });
 
   const minFilter = Number(options.minBalance) || 0;
+  const scopeLabels = {
+    all: 'สแกนทุกยูสทั้งหมด (100%)',
+    has_deposit: 'เฉพาะยูสที่เคยฝากเงิน',
+    recent_30d: 'ออนไลน์ใน 30 วันล่าสุด',
+    recent_7d: 'ออนไลน์ใน 7 วันล่าสุด'
+  };
+  const scopeNote = scopeLabels[baseSummary.scanScope] || scopeLabels.all;
+  const failExcelNote = baseSummary.failedCount > 0 ? ` · เช็คไม่สำเร็จ ${baseSummary.failedCount.toLocaleString('th-TH')} ยูส` : '';
   const kpis = [
-    { label: 'เวลาที่ดึงข้อมูล', value: baseSummary.fetchedAtText || '-', note: 'เวลาอ้างอิงจากระบบ' },
-    { label: 'สมาชิกที่สแกนทั้งหมด (คน)', value: baseSummary.totalScanned || 0, note: 'รวมทุกยูสในระบบ', isInt: true },
+    { label: 'เวลาที่ดึงข้อมูล', value: baseSummary.fetchedAtText || '-', note: `${scopeNote} (จากสมาชิกทั้งหมด ${(baseSummary.totalMembersAll || baseSummary.totalScanned || 0).toLocaleString('th-TH')} คน)` },
+    { label: 'จำนวนยูสที่เช็คเครดิตแล้ว (คน)', value: baseSummary.totalScanned || 0, note: `จากกลุ่มเป้าหมาย ${(baseSummary.candidatesTotal || baseSummary.totalScanned || 0).toLocaleString('th-TH')} คน${failExcelNote}`, isInt: true },
     {
       label: 'จำนวนยูสที่มียอดคงเหลือ (ตามเงื่อนไข)',
       value: targetList.length,

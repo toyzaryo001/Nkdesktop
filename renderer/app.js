@@ -3939,6 +3939,9 @@ function renderMemberBalanceView() {
   const grandTotalAll = memberBalanceSummary?.totalRemainingBalance || 0;
   const totalCountAll = memberBalanceSummary?.usersWithBalanceCount ?? memberBalanceAllRows.length;
   const totalScanned = memberBalanceSummary?.totalScanned ?? totalCountAll;
+  const candidatesTotal = memberBalanceSummary?.candidatesTotal ?? totalScanned;
+  const totalMembersAll = memberBalanceSummary?.totalMembersAll ?? candidatesTotal;
+  const failedCount = Number(memberBalanceSummary?.failedCount || 0);
   const isFiltered = count !== memberBalanceAllRows.length || memberBalanceMinAmount > 0 || Boolean(memberBalanceSearchQuery);
 
   // Update Stat Cards
@@ -3959,9 +3962,13 @@ function renderMemberBalanceView() {
   }
   if (elUserCnt) elUserCnt.textContent = `${count.toLocaleString('th-TH')} คน`;
   if (elScanHint) {
+    const failHint = failedCount > 0 ? ` · ข้าม/ผิดพลาด ${failedCount.toLocaleString('th-TH')} ยูส` : '';
+    const scopeHint = candidatesTotal !== totalMembersAll
+      ? `เช็ค ${totalScanned.toLocaleString('th-TH')}/${candidatesTotal.toLocaleString('th-TH')} (จากทั้งหมด ${totalMembersAll.toLocaleString('th-TH')} ยูส)`
+      : `เช็คเครดิตแล้ว ${totalScanned.toLocaleString('th-TH')}/${candidatesTotal.toLocaleString('th-TH')} คน`;
     elScanHint.textContent = isFiltered
-      ? `กรองจาก ${totalCountAll.toLocaleString('th-TH')} ยูส (สแกนทั้งหมด ${totalScanned.toLocaleString('th-TH')} คน)`
-      : `สแกนทั้งหมด ${totalScanned.toLocaleString('th-TH')} คน`;
+      ? `กรองจาก ${totalCountAll.toLocaleString('th-TH')} ยูส · ${scopeHint}${failHint}`
+      : `${scopeHint}${failHint}`;
   }
   if (elMaxAmt) elMaxAmt.textContent = '฿' + (maxRow ? maxRow.credit : 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (elMaxUser) elMaxUser.textContent = maxRow ? `ยูส: ${maxRow.username}` : '-';
@@ -4053,11 +4060,12 @@ if (btnFetchMemberBalances) {
       btnCancelMemberBalances.textContent = '⏹️ หยุดดึงข้อมูล (แสดงเท่าที่ได้)';
     }
 
-    if (statusEl) statusEl.textContent = '⏳ กำลังสแกนยอดเงินคงเหลือในยูสเซอร์ทั้งหมดผ่าน API...';
+    if (statusEl) statusEl.textContent = '⏳ กำลังสแกนรายชื่อและเช็คเครดิตจริงจากกระเป๋าเกมผ่าน API...';
     btnFetchMemberBalances.disabled = true;
 
     try {
-      const res = await window.nkAPI.fetchMemberBalances({});
+      const scanScope = document.getElementById('selMemberBalanceScope')?.value || 'all';
+      const res = await window.nkAPI.fetchMemberBalances({ scanScope });
 
       if (res && res.ok) {
         memberBalanceAllRows = res.rows || [];
@@ -4070,10 +4078,14 @@ if (btnFetchMemberBalances) {
         if (statusEl) {
           const sum = res.summary || {};
           const totStr = Number(sum.totalRemainingBalance || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+          const checkedStr = Number(sum.totalScanned || 0).toLocaleString('th-TH');
+          const candStr = Number(sum.candidatesTotal ?? sum.totalScanned ?? 0).toLocaleString('th-TH');
+          const allStr = Number(sum.totalMembersAll ?? sum.candidatesTotal ?? 0).toLocaleString('th-TH');
+          const failTxt = Number(sum.failedCount || 0) > 0 ? ` · ข้าม/ผิดพลาด ${Number(sum.failedCount).toLocaleString('th-TH')} ยูส` : '';
           if (res.isCancelled) {
-            statusEl.textContent = `⏹️ หยุดดึงข้อมูลตามคำสั่ง · สแกน ${Number(sum.totalScanned || 0).toLocaleString('th-TH')} ยูส พบยอดเงินคงเหลือ ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${totStr})`;
+            statusEl.textContent = `⏹️ หยุดดึงข้อมูลตามคำสั่ง · เช็คเครดิตแล้ว ${checkedStr}/${candStr} ยูส (จากทั้งหมด ${allStr} ยูส) พบยอดเงินคงเหลือ ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส (รวม ฿${totStr})${failTxt}`;
           } else {
-            statusEl.textContent = `✅ ดึงข้อมูลสำเร็จ! สแกน ${Number(sum.totalScanned || 0).toLocaleString('th-TH')} ยูส · พบยูสมียอดเงินคงเหลือ ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส (ยอดค้างรวม ฿${totStr})`;
+            statusEl.textContent = `✅ ดึงข้อมูลสำเร็จ! เช็คเครดิต ${checkedStr}/${candStr} ยูส (จากทั้งหมด ${allStr} ยูส) · พบยูสมียอดเงินคงเหลือ ${memberBalanceAllRows.length.toLocaleString('th-TH')} ยูส (ยอดค้างรวม ฿${totStr})${failTxt}`;
           }
         }
 

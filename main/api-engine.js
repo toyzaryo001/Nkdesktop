@@ -218,11 +218,16 @@ async function apiFetchJson(path, params = {}, options = {}) {
       }
 
       const targetUrl = apiBuildUrl(path, params);
+      const timeoutMs = Number(options.timeoutMs);
+      const signal = (Number.isFinite(timeoutMs) && timeoutMs > 0 && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function')
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
       const res = await fetch(targetUrl, {
         method,
         headers,
         body: options.body == null ? undefined : (typeof options.body === 'string' ? options.body : JSON.stringify(options.body)),
-        cache: 'no-store'
+        cache: 'no-store',
+        signal
       });
 
       const text = await res.text();

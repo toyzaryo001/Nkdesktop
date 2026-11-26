@@ -378,6 +378,13 @@ app.whenReady().then(async () => {
               path: reqUrl.pathname,
               query: queryObj
             });
+            analyzerEngine.recordWebviewRequest?.({
+              method: details.method || 'GET',
+              origin: reqUrl.origin,
+              host: reqUrl.host,
+              path: reqUrl.pathname,
+              queryKeys: Array.from(reqUrl.searchParams.keys())
+            });
           }
         } catch (e) {}
         callback({ requestHeaders: details.requestHeaders });

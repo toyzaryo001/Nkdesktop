@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>NK BackOffice Helper v3.8.39</title>
+  <title>NK BackOffice Helper v3.8.40</title>
   <link rel="stylesheet" href="styles/main.css">
 </head>
 <body>
@@ -12,7 +12,7 @@
     <div class="titlebar-brand">
       <span class="brand-badge">NK</span>
       <span class="titlebar-title">BackOffice Helper Desktop</span>
-      <span class="version-tag" id="appVersionTag">v3.8.39</span>
+      <span class="version-tag" id="appVersionTag">v3.8.40</span>
     </div>
     <div class="titlebar-actions">
       <div id="remoteControlPill" class="session-status" style="display:inline-flex; align-items:center; gap:6px; background:rgba(16,185,129,0.12); border:1px solid rgba(16,185,129,0.3); color:#10b981; padding:3px 10px; border-radius:20px; font-size:11.5px; font-weight:600;" title="สถานะเชื่อมต่อศูนย์ควบคุมออนไลน์ Railway">
@@ -1602,6 +1602,12 @@
             <!-- Action Bar -->
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
               <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <select id="selMemberBalanceScope" class="daily-select" style="height:42px; font-size:12.5px; font-weight:600; min-width:250px;">
+                  <option value="all" selected>🌐 สแกนทุกยูสทั้งหมด (ครบ 100%)</option>
+                  <option value="has_deposit">💰 เฉพาะยูสที่เคยฝากเงิน (เร็วกว่า)</option>
+                  <option value="recent_30d">📅 ออนไลน์ใน 30 วันล่าสุด (เร็วมาก)</option>
+                  <option value="recent_7d">🔥 ออนไลน์ใน 7 วันล่าสุด (เร็วที่สุด)</option>
+                </select>
                 <button id="btnFetchMemberBalances" class="btn btn-accent" style="height:42px; padding:0 24px; font-weight:700; font-size:13.5px; display:inline-flex; align-items:center; gap:8px; background:linear-gradient(135deg, #0284c7, #0ea5e9); border:none; color:#ffffff;">
                   <span>🔍 ดึงข้อมูลยูสที่มียอดเงินคงเหลือ</span>
                 </button>
@@ -1610,7 +1616,7 @@
                 </button>
               </div>
               <div style="font-size:11.5px; color:var(--text-dim);">
-                * ระบบจะกรองตัดยูสที่ยอดเงินเป็น 0 ออกอัตโนมัติ แสดงเฉพาะยูสที่มียอดค้าง &gt; 0
+                * ระบบจะเช็คเครดิตจริงจากกระเป๋าเกมของแต่ละยูส (เรียงจากยูสที่ออนไลน์ล่าสุดก่อน สามารถกดหยุดเพื่อดูผลเท่าที่ได้ทันที)
               </div>
             </div>
 
@@ -1944,7 +1950,7 @@
             <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
               <div>
                 <h3 style="font-size:15px; margin-bottom:4px;">🚀 เวอร์ชันโปรแกรม (NK Helper Desktop)</h3>
-                <span style="font-size:12.5px; color:var(--accent); font-weight:700;">เวอร์ชันปัจจุบัน: v3.8.39</span>
+                <span style="font-size:12.5px; color:var(--accent); font-weight:700;">เวอร์ชันปัจจุบัน: v3.8.40</span>
                 <p style="font-size:11px; color:var(--text-muted); margin-top:2px;">รองรับเมนูเว็บ Agent (ag.ismgaming6.com), แก้ไขช่องกรอก วันที่/เวลา แบบฟอร์ม, บันทึกฟอร์มปลอดภัย Offline First</p>
               </div>
               <div style="display:flex; gap:8px; flex-wrap:wrap;">

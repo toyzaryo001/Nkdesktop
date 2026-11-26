@@ -530,11 +530,89 @@ function setAnalyzerEnabled(enabled, observerEnabled = true, intervalSec = 15) {
   return { ok: true, config: cfg };
 }
 
+function normalizeAnalyzerPath(pathname = '/') {
+  const clean = String(pathname || '/').split('?')[0] || '/';
+  return clean
+    .replace(/(\/members\/)([^/]+)(\/(?:credit|logs|reset-password|turnover\/settle))$/i, '$1:id$3')
+    .replace(/(\/(?:members|transactions|banks|websites)\/)([^/]+)(\/[a-z_-]+)$/i, '$1:id$3')
+    .replace(/\/\d+(?=\/|$)/g, '/:id');
+}
+
+function recordWebviewRequest({ method = 'GET', origin = '', host = '', path = '/', queryKeys = [] } = {}) {
+  if (!_store) return;
+  const cleanPath = String(path || '/');
+  if (!cleanPath || /\.(?:js|css|png|jpg|jpeg|svg|woff2?|ico|map)$/i.test(cleanPath)) return;
+  if (host && !/adminapi/i.test(host) && !cleanPath.startsWith('/')) return;
+
+  if (!cachedEndpoints) {
+    cachedEndpoints = _store.get('analyzerEndpoints', {}) || {};
+  }
+  if (!cachedMeta) {
+    cachedMeta = _store.get('analyzerMeta', { totalRequests: 0, endpointCount: 0, lastSeen: 0 });
+  }
+
+  const upperMethod = String(method || 'GET').toUpperCase();
+  const pathTemplate = normalizeAnalyzerPath(cleanPath);
+  const id = `${upperMethod} ${pathTemplate}`;
+  const now = Date.now();
+  const existing = cachedEndpoints[id];
+  const uniqueQueryKeys = Array.from(new Set((queryKeys || []).filter(Boolean)));
+
+  if (existing) {
+    existing.count = (Number(existing.count) || 0) + 1;
+    existing.lastSeen = now;
+    if (uniqueQueryKeys.length) {
+      existing.queryKeys = Array.from(new Set([...(existing.queryKeys || []), ...uniqueQueryKeys]));
+    }
+    if (!existing.observationSources?.includes('webview_interceptor')) {
+      existing.observationSources = [...(existing.observationSources || []), 'webview_interceptor'];
+    }
+    if (!existing.pages?.includes('Desktop App — BackOffice Webview')) {
+      existing.pages = [...(existing.pages || []), 'Desktop App — BackOffice Webview'];
+    }
+  } else {
+    const cleanHost = host || 'nklaos-adminapi.logicxking.com';
+    const cleanOrigin = origin || `https://${cleanHost}`;
+    const purpose = /\/members\/:id\/credit/i.test(pathTemplate)
+      ? 'เช็คเครดิตคงเหลือสมาชิก (Live Wallet)'
+      : (/\/members/i.test(pathTemplate) ? 'ข้อมูลสมาชิก' : pathTemplate);
+    cachedEndpoints[id] = {
+      id,
+      method: upperMethod,
+      pathTemplate,
+      origin: cleanOrigin,
+      host: cleanHost,
+      examplePath: cleanPath,
+      exampleUrl: `${cleanOrigin}${cleanPath}`,
+      category: /credit/i.test(pathTemplate) ? 'transaction_history' : (/member/i.test(pathTemplate) ? 'member_search' : 'other'),
+      count: 1,
+      firstSeen: now,
+      lastSeen: now,
+      lastStatus: 200,
+      avgMs: 0,
+      confidence: 0.95,
+      purpose,
+      pages: ['Desktop App — BackOffice Webview'],
+      observationSources: ['webview_interceptor'],
+      queryKeys: uniqueQueryKeys,
+      responseKeys: []
+    };
+  }
+
+  cachedMeta.totalRequests = (Number(cachedMeta.totalRequests) || 0) + 1;
+  cachedMeta.endpointCount = Object.keys(cachedEndpoints).length;
+  cachedMeta.lastSeen = now;
+  endpointsDirty = true;
+  flushEndpointsToDisk(false);
+}
+
 module.exports = {
   init,
   startObserver,
   stopObserver,
   runObserverTick,
+  recordWebviewRequest,
+  normalizeAnalyzerPath,
   clearAnalyzerData,
   setAnalyzerEnabled,
   getTargetWebsiteId,
