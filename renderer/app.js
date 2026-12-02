@@ -809,6 +809,12 @@ window.navTo = function(viewName) {
     }
   }
 
+  if (viewName === 'reports') {
+    if (typeof refreshLatestMonthRefOptions === 'function') {
+      refreshLatestMonthRefOptions();
+    }
+  }
+
   if (viewName === 'cohort') {
     if (typeof initCohortMonths === 'function') {
       initCohortMonths();
@@ -3423,24 +3429,50 @@ function setLatestMonthFilterMode(mode) {
   }
 }
 
+function refreshLatestMonthRefOptions() {
+  const selMonthRef = document.getElementById('selLatestMonthRef');
+  if (!selMonthRef) return;
+
+  const THAI_MONTHS_LIST = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
+  const now = new Date();
+  const latestYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+  if (selMonthRef.options.length === 6 && selMonthRef.options[0]?.value === latestYm) {
+    return;
+  }
+
+  const prevFirstYm = selMonthRef.options[0]?.value || '';
+  const prevSelectedYm = selMonthRef.value || '';
+  const wasOnCurrent = !prevSelectedYm || prevSelectedYm === prevFirstYm;
+
+  const options = [];
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = `${THAI_MONTHS_LIST[d.getMonth()]} ${d.getFullYear() + 543}${i === 0 ? ' (เดือนปัจจุบัน)' : ''}`;
+    options.push({ ym, label });
+  }
+
+  selMonthRef.innerHTML = options.map((opt) =>
+    `<option value="${opt.ym}">${opt.label}</option>`
+  ).join('');
+
+  if (wasOnCurrent || !options.some((o) => o.ym === prevSelectedYm)) {
+    selMonthRef.value = latestYm;
+    latestMonthCurMonth = null;
+    latestMonthPrevMonth = null;
+  } else {
+    selMonthRef.value = prevSelectedYm;
+  }
+
+  updateLatestMonthDynamicLabels(selMonthRef.value);
+}
+
 function initLatestMonthControls() {
   const selMonthRef = document.getElementById('selLatestMonthRef');
   if (!selMonthRef) return;
 
-  const now = new Date();
-  const options = [];
-  const THAI_MONTHS = ['มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน', 'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม'];
-
-  for (let i = 0; i < 6; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const label = `${THAI_MONTHS[d.getMonth()]} ${d.getFullYear() + 543}${i === 0 ? ' (เดือนปัจจุบัน)' : ''}`;
-    options.push({ ym, label });
-  }
-
-  selMonthRef.innerHTML = options.map((opt, idx) =>
-    `<option value="${opt.ym}" ${idx === 0 ? 'selected' : ''}>${opt.label}</option>`
-  ).join('');
+  refreshLatestMonthRefOptions();
 
   selMonthRef.addEventListener('change', () => {
     latestMonthCurMonth = null;
@@ -7708,6 +7740,55 @@ function initDailyTextSummaryListeners() {
   });
 }
 
+function refreshDailyMonthOptions({ autoSwitchToLatest = false, targetYm = null } = {}) {
+  const selMonth = document.getElementById('selDailyMonth');
+  if (!selMonth) return { rolledOver: false, latestYm: null };
+
+  const now = new Date();
+  const nowYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const validTarget = typeof targetYm === 'string' && /^\d{4}-\d{2}$/.test(targetYm) ? targetYm : null;
+  const latestYm = (validTarget && validTarget > nowYm) ? validTarget : nowYm;
+
+  const [baseY, baseM] = latestYm.split('-').map(Number);
+  const options = [];
+  for (let i = 0; i < 6; i++) {
+    const d = new Date(baseY, baseM - 1 - i, 1);
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = `${THAI_MONTHS[d.getMonth()]} ${d.getFullYear() + 543}`;
+    options.push({ ym, label });
+  }
+
+  const prevFirstYm = selMonth.options[0]?.value || '';
+  const prevSelectedYm = selMonth.value || dailyReportCurrentYm || '';
+  const alreadySynced = selMonth.options.length === 6 && prevFirstYm === latestYm;
+
+  if (alreadySynced && !autoSwitchToLatest) {
+    return { rolledOver: false, latestYm };
+  }
+
+  const wasOnLatest = !prevSelectedYm || prevSelectedYm === prevFirstYm;
+
+  if (!alreadySynced) {
+    selMonth.innerHTML = options.map((opt) =>
+      `<option value="${opt.ym}">${opt.label}</option>`
+    ).join('');
+  }
+
+  if (autoSwitchToLatest || wasOnLatest || !options.some((o) => o.ym === prevSelectedYm)) {
+    selMonth.value = latestYm;
+    dailyReportCurrentYm = latestYm;
+    selectedDailySummaryDate = '';
+  } else {
+    selMonth.value = prevSelectedYm;
+    dailyReportCurrentYm = prevSelectedYm;
+  }
+
+  return {
+    rolledOver: prevFirstYm !== '' && prevFirstYm !== latestYm,
+    latestYm
+  };
+}
+
 function initDailyReportTable() {
   const selMonth = document.getElementById('selDailyMonth');
   const btnRefresh = document.getElementById('btnDailyRefresh');
@@ -7716,20 +7797,7 @@ function initDailyReportTable() {
   if (!selMonth) return;
 
   // Build Month options: current month + past 5 months
-  const now = new Date();
-  const options = [];
-  for (let i = 0; i < 6; i++) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const label = `${THAI_MONTHS[d.getMonth()]} ${d.getFullYear() + 543}`;
-    options.push({ ym, label });
-  }
-
-  selMonth.innerHTML = options.map((opt, idx) => 
-    `<option value="${opt.ym}" ${idx === 0 ? 'selected' : ''}>${opt.label}</option>`
-  ).join('');
-
-  dailyReportCurrentYm = options[0].ym;
+  refreshDailyMonthOptions({ autoSwitchToLatest: true });
 
   // Month change listener
   selMonth.addEventListener('change', () => {
@@ -7787,6 +7855,7 @@ function initDailyReportTable() {
   // Auto Midnight Update IPC listener
   if (window.nkAPI.onDailyReportUpdated) {
     window.nkAPI.onDailyReportUpdated(({ yesterdayStr, ym }) => {
+      refreshDailyMonthOptions({ autoSwitchToLatest: false, targetYm: ym });
       if (selMonth && selMonth.value === ym) {
         loadDailyReportTable(false);
         showToast({
@@ -7941,6 +8010,8 @@ async function loadDailyReportTable(forceSync = false) {
 
   if (!tbody) return;
 
+  refreshDailyMonthOptions({ autoSwitchToLatest: false });
+
   isDailyReportLoading = true;
   if (btnRefresh) {
     btnRefresh.disabled = true;
@@ -7948,7 +8019,7 @@ async function loadDailyReportTable(forceSync = false) {
   }
 
   try {
-    const res = await window.nkAPI.getDailyReport({
+    let res = await window.nkAPI.getDailyReport({
       yearMonth: dailyReportCurrentYm,
       forceSync
     });
@@ -7962,6 +8033,21 @@ async function loadDailyReportTable(forceSync = false) {
         </tr>
       `;
       return;
+    }
+
+    // If backend yesterday is in a newer month (e.g. around midnight timezone edge), sync dropdown & reload in place
+    const selMonthEl = document.getElementById('selDailyMonth');
+    const yestYm = (res.yesterdayStr && /^\d{4}-\d{2}-\d{2}$/.test(res.yesterdayStr)) ? res.yesterdayStr.slice(0, 7) : null;
+    if (yestYm && selMonthEl && selMonthEl.options[0]?.value && yestYm > selMonthEl.options[0].value) {
+      const prevCurYm = dailyReportCurrentYm;
+      refreshDailyMonthOptions({ autoSwitchToLatest: false, targetYm: yestYm });
+      if (dailyReportCurrentYm && dailyReportCurrentYm !== prevCurYm) {
+        res = await window.nkAPI.getDailyReport({
+          yearMonth: dailyReportCurrentYm,
+          forceSync
+        });
+        if (!res || !res.ok) return;
+      }
     }
 
     if (titleEl && res.siteName) {
